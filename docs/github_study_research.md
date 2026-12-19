@@ -1,44 +1,10 @@
 # AI 期末学习中心升级蓝图：GitHub 开源学习软件调研与工程架构规范
 
-> **文档角色**：Phase 1 架构与研究基线（供 Phase 2 并行实施小组 `study_core`、`study_ui`、`study_mcp` 与 Phase 3 独立验证使用）  
-> **目标目录**：`<STUDY_ROOT>\app\`（主工作台）+ `<PLUGINS_ROOT>\`（`AIStudyPlugins` MCP 无缝联动）  
-> **核心原则**：**100% 离线可用（零外部 CDN、零 `npm install`）、纯 Node.js 标准库后端、FSRS-5 科学间隔重复、全兼容现有 Codex 插件与 `mistakes.json`**
+> 这份调研记录的是发布前的设计方案。运行环境、实际功能与命令请以 [README](../README.md) 为准，服务接口见 [server.mjs](../app/server.mjs)。
 
----
+## 1. 发布版运行环境
 
-## 1. 本地环境与现有资产全面审计（2026-12-19 实测）
-
-### 1.1 运行时与本机依赖实测
-
-| 组件 | 实测结果 | 架构利用策略 |
-| :--- | :--- | :--- |
-| **Node.js** | `v26.13.1`（`npm 11.20.0`） | 具备完整原生 ESM、`node:http`、`node:test`、`fetch`、`crypto`、`fs`——**后端与测试完全零第三方 npm 依赖** |
-| **Python** | `C:\Windows\py.exe` (`py -3`) → Python `3.9.13`（Windows 常见安装路径）；注意 `python` 未必在 `PATH`，Windows 下优先使用 `py -3` | 已预装 `pypdf`、`python-pptx` (`pptx`)、`python-docx` (`docx`)、`sympy`、`numpy`、`matplotlib`、`Pillow` (`PIL`)；未装 `fitz`/`pdfplumber`/`scipy`/`pandas`/`bs4`/`markdown`。**讲义提取与自定义 `.ico` 生成均可直接复用 `py -3`，无需 `pip install`** |
-| **本地 KaTeX** | **已在本机发现离线完整包！**<br>`<USER_HOME>\.dsh\profiles\desktop\node_modules\katex\dist\`<br>**KaTeX `v0.16.47` (MIT)** | 直接拷贝 `katex.min.js` (272.5 KB)、`katex.min.css` (23.8 KB)、`contrib/auto-render.min.js` (3.5 KB) 与 `fonts/*.woff2` (20 个文件，共 259.8 KB) 至 `Study\app\vendor\katex\`，**总计 ~560 KB 实现 100% 离线公式渲染** |
-| **AIStudyMCP** | `<WORKSPACE_ROOT>\Apps\AIStudyMCP` 已装 `@modelcontextprotocol/server-memory` (`^2.2.4`), `server-sequential-thinking`, `context7-mcp` | 仅需保持只读解析其生成的 `ai-study-memory.jsonl`，不改动其依赖 |
-| **知识图谱文件** | `<SHARED_DIR>\ai-study-memory.jsonl`（由 `AI_STUDY_MEMORY_PATH` 配置） | 经源码核验，`server-memory` 使用 JSONL 行格式：`{"type":"entity","name","entityType","observations":[]}` 与 `{"type":"relation","from","to","relationType"}`。工作台须严格 **READ-ONLY** 读取，兼容空文件/畸形行 |
-| **桌面快捷方式** | `<USER_HOME>\Desktop\AI-期末学习中心.lnk`（旧版直接指向 `<STUDY_ROOT>` 文件夹，默认系统图标 `imageres.dll,189`） | 升级为指向 `<STUDY_ROOT>\启动AI期末冲刺工作台.bat` + 自定义多尺寸图标 `app\assets\study-hub.ico`，同时在 Web 界面顶部保留「📂 打开 Study 文件夹」快捷入口 |
-
-### 1.2 现有 `Study/` 与 `AIStudyPlugins/` 资产审计与核心痛点
-
-目前磁盘已有文件：
-- `<STUDY_ROOT>\README.md`
-- `<STUDY_ROOT>\flashcards\AI-专业期末核心公式速刷卡.html`（18 张卡，内联 `const DECK = {...}`）
-- `<STUDY_ROOT>\flashcards\AI-专业期末核心公式速刷卡.tsv`（3 列无表头 TSV）
-- `<PLUGINS_ROOT>\`（4 个插件：`ai-finals-coach`, `ai-flashcard-forge`, `ai-math-visualizer`, `ai-paper-reader`；`ai-study-mcp.mjs` 共 882 行、6 个 MCP 工具；`scripts/smoke-test.mjs` 实测通过）
-
-**精确诊断的 8 大架构缺口（Gaps）**：
-
-1. **离线公式渲染存在单点故障（CDN 依赖）**：现有 `buildFlashcardHtml()` 硬编码加载 `https://cdn.jsdelivr.net/npm/katex@0.16.11/...`，断网或代理关闭时页面所有 LaTeX 退化为原始 `$...$` 源码。
-2. **记忆调度过于原始（无间隔重复算法）**：现有单页闪卡仅有 3 档静态标记（`ok`/`warn`/`bad`）存入浏览器 `localStorage`，无遗忘曲线、无到期队列、无难度/稳定性追踪、无跨浏览器/跨盘持久化、无撤销（Undo）与顽固卡（Leech）识别。
-3. **缺少主动回忆高级题型**：仅支持 `front/back` 基础问答卡，不支持 Anki 完形填空 `{{c1::答案::提示}}`、Obsidian `==挖空==`、数学分步推导逐行展开（Step-by-step Derivation）以及费曼自检草稿纸。
-4. **无统一复习工作台与考前冲刺视图**：`Study/` 下 `flashcards/`、`mistakes.json`、`papers/`、`visuals/`、`courses/` 各自散落，缺少全局复习仪表盘、考试倒计时、每日热力图、专注番茄钟与限时模拟考。
-5. **闪卡与错题本割裂**：`mistakes.json` 仅靠 Codex CLI 调用 MCP 增删改查，学生在刷卡或模拟考答错时无法一键写入 `mistakes.json`，也无法一键把高危错题（`mastery <= 2`）直接拉进间隔重复队列。
-6. **无本地讲义提取 UI 与 Markdown 速写制卡**：虽然 `ai-study-mcp.mjs` 支持通过 `py -3` 解析 `.pdf`/`.pptx`/`.docx`/`.ipynb`，但学生在浏览器里无法直接导入课件预览大纲或用 `问题 :: 答案` 快速造卡。
-7. **TSV 导出未利用 Anki 2.1.54+ 自动导入头**：当前 `.tsv` 无 `#separator:tab` / `#html:true` / `#deck:` / `#tags column:3` 元数据头，导入新版 Anki 时需手动勾选项；且缺少结构化 `.deck.json` 伴生文件，导致外部程序只能脆弱地从 `.html` 正则解析牌组。
-8. **`smoke-test.mjs` 强约束风险（关键避坑点）**：`<PLUGINS_ROOT>\scripts\smoke-test.mjs` 第 88–95 行使用 `assert.deepEqual(toolNames, ["arxiv_search", "arxiv_get_paper", "wikipedia_lookup", "study_material_extract", "flashcard_deck_build", "mistake_log_manage"])` 精确比对 6 个工具名。**升级 `ai-study-mcp.mjs` 时必须保持这 6 个工具名与顺序完全不变**，通过向后兼容的可选参数与新 `action` 扩展能力！
-
----
+工作台和 MCP 各自使用 Node.js 内置模块。讲义中的 PDF、PPTX 和 DOCX 解析以及完整核心测试另需 Python 文档包。KaTeX 脚本、样式和字体随工作台分发，许可见 [第三方声明](../THIRD_PARTY_NOTICES.md)。
 
 ## 2. GitHub 开源学习软件调研与吸收模式
 
@@ -51,7 +17,7 @@
 | 5 | **Logseq** & **Mochi Cards** | `https://github.com/logseq/logseq`<br>`https://mochi.cards` | 课程→章节→知识点层级大纲、Markdown `---` 正反分隔与 `{{1::cloze}}` 分组挖空、数学推导步骤渐进展开（Progressive Reveal） | `app/lib/parsers.mjs` + `views/library.js` |
 | 6 | **Orbit** (Andy Matuschak) | `https://github.com/andymatuschak/orbit` | 助记媒介（Mnemonic Medium）理念：在浏览课程大纲、讲义摘录和论文精读笔记时，直接联动该章节关联的闪卡即时抽背 | `views/library.js` |
 | 7 | **Pomotroid** | `https://github.com/Splode/pomotroid` | 视觉化环形 SVG 番茄钟（25/5 标准与 50/10 考前冲刺预设）、纯 Web Audio API 合成柔美提示音（零音频文件依赖）、专注时长与课程绑定并自动计入热力图 | `js/app.js`（全局悬浮番茄栏） |
-| 8 | **Super Productivity** | `https://github.com/johannesjo/super-productivity` | Local-first 零云端架构、考试倒计时与每日任务配额动态规划（根据剩余天数与待复习卡片自动推算日均负荷） | `views/dashboard.js` |
+| 8 | **Super Productivity** | `https://github.com/super-productivity/super-productivity` | Local-first 零云端架构、考试倒计时与每日任务配额动态规划（根据剩余天数与待复习卡片自动推算日均负荷） | `views/dashboard.js` |
 | 9 | **Open Cognition** & **StudyCoach** | `https://github.com/lfnovo/open-cognition`<br>`https://github.com/Professional-X/StudyCoach` | **费曼自检工作流**（翻卡前先在草稿区写出自己的解释/推导再对比打分）、**限时模拟考模式**（自动计分并将错题批量回流至错题本） | `views/flashcards.js` + `views/exam.js` |
 | 10 | **KaTeX** | `https://github.com/KaTeX/KaTeX` | 本地离线打包 `v0.16.47` (`katex.min.js` + `katex.min.css` + `auto-render.min.js` + 20 个 `.woff2` 字体)，毫秒级离线渲染复杂 AI 矩阵与公式 | `app/vendor/katex/` |
 
@@ -405,7 +371,7 @@ export const CardState = Object.freeze({ New: 0, Learning: 1, Review: 2, Relearn
 2. **输出三件套（新增 `.deck.json` 伴生文件）**：
    - `<slug>.tsv`（Anki 2.1.54+ 一键导入格式）
    - `<slug>.deck.json`（含确定性 `id` 与丰富元数据，供工作台零损自动同步）
-   - `<slug>.html`（**彻底升级为离线优先！** 优先加载相对路径 `../app/vendor/katex/katex.min.css`、`katex.min.js`、`contrib/auto-render.min.js`，移除对 `cdn.jsdelivr.net` 的强依赖；支持 Cloze 挖空展开、分步推导、4 档复习自评，并在顶栏增加「🚀 在 AI 期末冲刺工作台打开 (FSRS-5)」直链 `http://127.0.0.1:18777/#deck=<slug>`）
+   - `<slug>.html`（**彻底升级为离线优先！** 优先加载相对路径 `../app/vendor/katex/katex.min.css`、`katex.min.js`、`contrib/auto-render.min.js`，移除对 `外部 CDN` 的强依赖；支持 Cloze 挖空展开、分步推导、4 档复习自评，并在顶栏增加「🚀 在 AI 期末冲刺工作台打开 (FSRS-5)」直链 `http://127.0.0.1:18777/#deck=<slug>`）
 3. **返回值增量扩展**：保持原有 `{ ok, deckName, course, cardCount, ankiTsvPath, interactiveHtmlPath }`，附加 `deckJsonPath` 与 `workbenchUrl`。
 
 ### 6.2 `mistake_log_manage` 增强（向后兼容）
@@ -419,24 +385,3 @@ export const CardState = Object.freeze({ New: 0, Learning: 1, Review: 2, Relearn
 - 同步更新 `ai-finals-coach/SKILL.md`、`ai-flashcard-forge/SKILL.md` 与 `Study/README.md`，指引 Codex 与学生联动工作台。
 
 ---
-
-## 7. Phase 2 并行实施分工方案（严格文件隔离）
-
-三个核心 Worker 可 **完全并行** 开发，互不修改同一文件，统一遵守第 5 节 API 与 Schema 契约：
-
-| Worker | 核心职责 | 独占拥有文件（Strict Ownership） | 完成验收标准 |
-| :--- | :--- | :--- | :--- |
-| **`study_core`** | FSRS-5 引擎、本地 HTTP 服务、存储/同步器、解析/讲义抽取、本地 KaTeX 离线搬运、Windows 启动器 & 自定义 `.ico` & 桌面快捷方式、后端测试 | • `Study\app\server.mjs`<br>• `Study\app\lib\fsrs.mjs`<br>• `Study\app\lib\store.mjs`<br>• `Study\app\lib\parsers.mjs`<br>• `Study\app\vendor\katex\**`（从本机 `<USER_HOME>\.dsh\profiles\desktop\node_modules\katex\dist\` 拷贝）<br>• `Study\app\assets\study-hub.ico`<br>• `Study\启动AI期末冲刺工作台.bat`<br>• `Study\app\scripts\create-shortcut.ps1`<br>• `Study\app\tests\core.test.mjs` | 1. `node --test Study\app\tests\core.test.mjs` 100% 通过（含 FSRS-5 数值校验、Undo、Leech、考前封顶、Cloze/MD/TSV 解析、路径穿越与 CSRF 拦截、`mistakes.json` 兼容、只读 `memory.jsonl`）<br>2. 启动 `127.0.0.1:18777` 返回 `/api/health` 正常且加载 `/vendor/katex/katex.min.js` 返回 `200`<br>3. 桌面 `AI-期末学习中心.lnk` 正确更新 |
-| **`study_ui`** | 现代化 SPA 前端（零 CDN、零构建）：总览热力图与倒计时、FSRS-5 刷卡+费曼自检+速写制卡、限时模拟考、错题本、课程大纲+讲义抽取+资料库+知识图谱、常驻番茄钟 | • `Study\app\public\index.html`<br>• `Study\app\public\styles.css`<br>• `Study\app\public\js\app.js`<br>• `Study\app\public\js\render.js`<br>• `Study\app\public\js\views\dashboard.js`<br>• `Study\app\public\js\views\flashcards.js`<br>• `Study\app\public\js\views\exam.js`<br>• `Study\app\public\js\views\mistakes.js`<br>• `Study\app\public\js\views\library.js` | 1. 所有 `.js` 通过 `node --check`<br>2. 0 个外部 CDN/网络资源引用（全量使用 `/vendor/katex/...` 与纯 SVG/Canvas）<br>3. 暗黑/亮色/护眼纸感 3 套主题、全套快捷键（`Space`/`1-4`/`Ctrl+Z`）、响应式布局、全中文友好交互 |
-| **`study_mcp`** | 升级 Codex 插件 MCP 运行时与冒烟测试、生成预置牌组 `.deck.json` 与离线 `.html`、更新 Skill 与 `Study/README.md` | • `Apps\AIStudyPlugins\ai-finals-coach\runtime\ai-study-mcp.mjs`<br>• `Apps\AIStudyPlugins\scripts\smoke-test.mjs`<br>• `Apps\AIStudyPlugins\ai-finals-coach\skills\ai-finals-coach\SKILL.md`<br>• `Apps\AIStudyPlugins\ai-flashcard-forge\skills\ai-flashcard-forge\SKILL.md`<br>• `Study\README.md`<br>• `Study\flashcards\AI-专业期末核心公式速刷卡.deck.json`<br>• `Study\flashcards\AI-专业期末核心公式速刷卡.html`（离线 KaTeX 升级版） | 1. `node Apps\AIStudyPlugins\scripts\smoke-test.mjs` 100% PASS（6 工具名与顺序不变 + 新特性断言）<br>2. 预置 18 卡 `.html` 与 `.deck.json` 0 CDN、在工作台自动无损识别 |
-
-### 推荐 Phase 3 独立验收清单（`study_verifier`）
-1. 跑通 `node --test <STUDY_ROOT>\app\tests\core.test.mjs` 与 `node <PLUGINS_ROOT>\scripts\smoke-test.mjs`。
-2. 静态检查整个 `Study\app\` 与 `Study\flashcards\` 中 **0 条 `http://` / `https://` 外部 CDN 引用**，所有前端 JS `node --check` 零语法错误。
-3. 隔离临时 `AI_STUDY_ROOT` 启动 `server.mjs`，使用真实 Edge (`1280x800`) 端到端验证：
-   - Dashboard 热力图 + 考试倒计时 + 18 张预置公式卡加载；
-   - KaTeX 离线渲染真实数学公式（验证 `.katex` DOM 元素成功渲染且无网络 404 / Console Error）；
-   - FSRS-5 复习评分（验证 4 按钮间隔预览、评分后队列推进、Undo 恢复、费曼草稿区、Cloze 展开、一键加入错题本）；
-   - 模拟考提交并自动回流错题到 `mistakes.json` & `mistakes.md`；
-   - 番茄钟启停与课程大纲切换、知识图谱只读视图无报错。
-4. 验证真实 `<STUDY_ROOT>` 与 `<SHARED_DIR>\ai-study-memory.jsonl` 未被测试数据污染，桌面快捷方式 `AI-期末学习中心.lnk` 指向正确且图标存在。

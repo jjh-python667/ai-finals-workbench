@@ -8,9 +8,9 @@ set "PORT=18777"
 set "URL=http://127.0.0.1:%PORT%"
 set "HEALTH_URL=%URL%/api/health"
 
-where node >nul 2>nul
+node -e "process.exit(Number(process.versions.node.split('.')[0]) >= 20 ? 0 : 1)" >nul 2>nul
 if errorlevel 1 (
-    echo [错误] 未检测到 Node.js，请先安装 Node.js 20+ 后重试。
+    echo [错误] 请先安装 Node.js 20+ 后重试。
     pause
     exit /b 1
 )

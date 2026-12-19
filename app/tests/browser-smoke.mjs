@@ -1,5 +1,6 @@
 // Run with an injected Chromium driver. No browser packages are loaded by the app.
 import assert from "node:assert/strict";
+import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { cpSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -8,9 +9,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createStudyServer } from "../server.mjs";
 
 const APP = fileURLToPath(new URL("../", import.meta.url));
-const MCP = path.resolve(APP, "../../Apps/AIStudyPlugins/ai-finals-coach/runtime/ai-study-mcp.mjs");
 
-export async function runBrowserSmoke(chromium, screenshots) {
+export async function runBrowserSmoke(chromium, screenshots, pluginsRoot = process.env.AI_STUDY_PLUGINS) {
   const studyRoot = mkdtempSync(path.join(os.tmpdir(), "study-browser-"));
   const instance = createStudyServer({
     studyRoot, port: 0, disableShell: true, memoryPath: path.join(studyRoot, "memory.jsonl"),
@@ -239,20 +239,39 @@ $$A=\frac{QK^T}{\sqrt{d_k}}$$
     await show(".cloze-blank");
     await page.keyboard.press("Space");
     await show(".cloze-revealed .katex");
-    const req = { jsonrpc: "2.0", id: 1, method: "tools/call", params: {
-      name: "flashcard_deck_build", arguments: { deckName: "offline-mcp", cards: [card] },
-    }};
-    execFileSync(process.execPath, [MCP], {
-      env: { ...process.env, AI_STUDY_ROOT: studyRoot }, input: JSON.stringify(req) + "\n", windowsHide: true,
-    });
-    await page.goto(pathToFileURL(path.join(flashcards, "offline-mcp.html")).href);
-    await click(".cloze-pill");
-    await show(".cloze-pill .katex");
+    if (pluginsRoot) {
+      const MCP = path.resolve(pluginsRoot, "ai-finals-coach/runtime/ai-study-mcp.mjs");
+      const req = { jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+        name: "flashcard_deck_build", arguments: { deckName: "offline-mcp", cards: [card] },
+      }};
+      execFileSync(process.execPath, [MCP], {
+        env: { ...process.env, AI_STUDY_ROOT: studyRoot, AI_STUDY_WORKBENCH: path.dirname(APP) }, input: JSON.stringify(req) + "\n", windowsHide: true,
+      });
+      await page.goto(pathToFileURL(path.join(flashcards, "offline-mcp.html")).href);
+      await click(".cloze-pill");
+      await show(".cloze-pill .katex");
+      console.log("PASS: paired MCP offline page");
+    } else {
+      console.log("SKIP: optional MCP page (set AI_STUDY_PLUGINS to its checkout)");
+    }
     assert.deepEqual(issues, []);
-    console.log("PASS: five views, two viewports, 1000-item lists, timers, both offline pages, zero browser issues");
+    console.log("PASS: five views, two viewports, 1000-item lists, timers, offline HTML, zero browser issues");
   } finally {
     await browser?.close();
     await instance.stop();
     rmSync(studyRoot, { recursive: true, force: true });
   }
+}
+
+// The driver is a test-only tool in a separate directory. Never silently pass without running.
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const require = createRequire(import.meta.url);
+  const driver = process.argv[2] ? path.resolve(process.argv[2]) : "playwright-core";
+  let chromium;
+  try {
+    ({ chromium } = require(driver));
+  } catch (cause) {
+    throw new Error("Install playwright-core outside the checkout, then pass its directory as the first argument. See README.md.", { cause });
+  }
+  await runBrowserSmoke(chromium);
 }

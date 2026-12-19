@@ -730,7 +730,7 @@ function openSettingsModal() {
 
       <div style="border-top:1px solid var(--border-subtle);padding-top:12px;font-size:12px;color:var(--text-muted);display:flex;flex-wrap:wrap;gap:10px 18px;">
         <span>离线公式引擎：<strong>${health.katexOffline === false ? '待检测' : 'KaTeX 本地离线就绪'}</strong></span>
-        <span>Python 讲义解析：<strong>${health.hasPythonPy ? '已就绪 (py -3)' : '仅纯文本/MD'}</strong></span>
+        <span>Python 讲义解析：<strong>${health.hasPythonPy ? '已检测到 Python 3（文档包需另装）' : '仅纯文本/MD'}</strong></span>
         ${health.studyRoot ? `<span>数据目录：<code style="font-size:11.5px;">${escapeHtml(health.studyRoot)}</code></span>` : ''}
       </div>
     </div>

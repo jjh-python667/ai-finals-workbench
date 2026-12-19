@@ -472,7 +472,7 @@ export async function mountLibrary(container, ctx) {
 
       ${
         state.extracting
-          ? `<div class="panel"><div class="loading-shell" style="min-height:180px;"><div class="spinner"></div><p>正在解析文档结构与数学公式（PDF/PPTX 通过本机 py -3 离线处理）…</p></div></div>`
+          ? `<div class="panel"><div class="loading-shell" style="min-height:180px;"><div class="spinner"></div><p>正在解析文档结构与数学公式（PDF/PPTX/DOCX 通过本机 Python 3 离线处理）…</p></div></div>`
           : ''
       }
 

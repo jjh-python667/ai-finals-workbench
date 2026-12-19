@@ -4,9 +4,9 @@ This repository bundles the following third-party open-source assets for 100% of
 
 ---
 
-## KaTeX v0.16.47
+## KaTeX v0.16.47 JavaScript and CSS
 
-- **Location**: `app/vendor/katex/` (`katex.min.js`, `katex.min.css`, `contrib/auto-render.min.js`, `fonts/*.woff2`)
+- **Location**: `app/vendor/katex/` (`katex.min.js`, `katex.min.css`, `contrib/auto-render.min.js`)
 - **Upstream**: https://github.com/KaTeX/KaTeX
 - **License**: MIT License
 
@@ -33,3 +33,17 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## KaTeX fonts
+
+The 20 WOFF2 files in [app/vendor/katex/fonts](app/vendor/katex/fonts) retain
+their embedded copyright and SIL Open Font License 1.1 notices. The license
+text is included in [OFL.txt](app/vendor/katex/fonts/OFL.txt).
+
+Copyright (c) 2009-2010, Design Science, Inc. (www.mathjax.org)
+
+Copyright (c) 2014-2018 Khan Academy (www.khanacademy.org)
+
+Reserved Font Names (respectively for each family) are KaTeX_AMS, KaTeX_Caligraphic,
+KaTeX_Fraktur, KaTeX_Main, KaTeX_Math, KaTeX_SansSerif, KaTeX_Script, KaTeX_Size1,
+KaTeX_Size2, KaTeX_Size3, KaTeX_Size4 and KaTeX_Typewriter.

@@ -1063,7 +1063,7 @@ export async function extractLectureMaterial({ filePath, fileName, contentBase64
         "        meta = {'paragraphs': len(d.paragraphs), 'tables': len(d.tables)}",
         "    print(json.dumps({'ok': True, 'meta': meta, 'text': '\\n\\n'.join(chunks)}, ensure_ascii=False))",
         "except ImportError as e:",
-        "    print(json.dumps({'ok': False, 'error': f'Missing Python package for {ext}: {e}'}, ensure_ascii=False))",
+        "    print(json.dumps({'ok': False, 'error': f'Missing Python package for {ext}: {e}. Install pypdf, python-pptx and python-docx with pip.'}, ensure_ascii=False))",
         "except Exception as e:",
         "    print(json.dumps({'ok': False, 'error': f'Failed to extract {ext}: {e}'}, ensure_ascii=False))",
       ].join("\n");
@@ -1082,7 +1082,7 @@ export async function extractLectureMaterial({ filePath, fileName, contentBase64
         });
         stdout = res.stdout;
       } catch (err) {
-        throw new Error(`Python extractor unavailable (${pyCmd}): ${err.message}`);
+        throw new Error(`Python extractor unavailable (${pyCmd}). Check Python 3, pypdf, python-pptx and python-docx. (${err.code || "execution failed"})`);
       }
 
       const parsed = JSON.parse(String(stdout || "{}").trim() || "{}");

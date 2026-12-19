@@ -5,7 +5,15 @@ app/data/
 mistakes.json
 mistakes.md
 courses/
-papers/*.pdf
+papers/
+visuals/
+my-study/
+flashcards/*.deck.json
+flashcards/*.tsv
+flashcards/*.html
+*.jsonl
+.env
+.env.*
 
 # Dependencies, logs, and OS/temp artifacts
 node_modules/
