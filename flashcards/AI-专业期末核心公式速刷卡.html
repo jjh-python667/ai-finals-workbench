@@ -1,0 +1,562 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI-专业期末核心公式速刷卡 - AI 期末离线刷题闪卡</title>
+<link rel="stylesheet" href="../app/vendor/katex/katex.min.css">
+<script defer src="../app/vendor/katex/katex.min.js"></script>
+<script defer src="../app/vendor/katex/contrib/auto-render.min.js"></script>
+<style>
+  :root {
+    --bg:#0b1120; --panel:#162033; --card:#0f172a; --card-sub:#1e293b;
+    --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --accent-soft:rgba(56,189,248,.14);
+    --again:#f43f5e; --hard:#f59e0b; --good:#22c55e; --easy:#38bdf8;
+    --border:#26354d; --shadow:0 14px 36px rgba(0,0,0,.32);
+  }
+  body.theme-light {
+    --bg:#f1f5f9; --panel:#ffffff; --card:#ffffff; --card-sub:#f8fafc;
+    --text:#0f172a; --muted:#475569; --accent:#0284c7; --accent-soft:rgba(2,132,199,.12);
+    --border:#cbd5e1; --shadow:0 10px 28px rgba(15,23,42,.08);
+  }
+  body.theme-paper {
+    --bg:#f4efe6; --panel:#fbf8f1; --card:#fffdf7; --card-sub:#f6f0e3;
+    --text:#2b2620; --muted:#6b6052; --accent:#b45309; --accent-soft:rgba(180,83,9,.12);
+    --border:#dfd4c0; --shadow:0 10px 28px rgba(68,51,30,.08);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;
+    background:var(--bg); color:var(--text); min-height:100vh;
+    display:flex; flex-direction:column; align-items:center; padding:22px 16px 36px;
+  }
+  .wrap { width:100%; max-width:920px; }
+  header { display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px; margin-bottom:16px; }
+  h1 { margin:0; font-size:22px; line-height:1.3; }
+  .sub { color:var(--muted); font-size:13px; margin-top:4px; }
+  .topbar-right { display:flex; flex-direction:column; align-items:flex-end; gap:8px; }
+  .btn-workbench {
+    display:inline-flex; align-items:center; gap:6px; text-decoration:none;
+    background:linear-gradient(135deg,#0284c7,#2563eb); color:#ffffff;
+    padding:8px 14px; border-radius:10px; font-size:13px; font-weight:600;
+    box-shadow:0 4px 14px rgba(37,99,235,.28); transition:.15s;
+  }
+  .btn-workbench:hover { transform:translateY(-1px); filter:brightness(1.08); }
+  .toolbar { display:flex; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
+  button {
+    background:var(--panel); color:var(--text); border:1px solid var(--border);
+    padding:7px 12px; border-radius:10px; cursor:pointer; font-size:13px; transition:.15s;
+  }
+  button:hover { border-color:var(--accent); transform:translateY(-1px); }
+  button.active { background:var(--accent); color:#0b1120; border-color:var(--accent); font-weight:600; }
+  body.theme-light button.active, body.theme-paper button.active { color:#ffffff; }
+  .stats { display:grid; grid-template-columns:repeat(4,1fr); gap:10px; margin-bottom:16px; }
+  .stat { background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:11px; text-align:center; }
+  .stat b { display:block; font-size:20px; margin-bottom:2px; }
+  .stat span { font-size:12px; color:var(--muted); }
+  .card {
+    background:var(--card); border:1px solid var(--border); border-radius:18px;
+    padding:26px 28px; min-height:310px; display:flex; flex-direction:column;
+    justify-content:space-between; box-shadow:var(--shadow); cursor:pointer;
+  }
+  .badge-row { display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; gap:8px; flex-wrap:wrap; }
+  .badges-right { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+  .tag { font-size:12px; padding:3px 10px; border-radius:999px; background:var(--accent-soft); color:var(--accent); }
+  .type-pill { font-size:11px; padding:3px 9px; border-radius:999px; border:1px solid var(--border); color:var(--muted); font-weight:600; }
+  .type-pill.cloze { border-color:rgba(245,158,11,.5); color:var(--hard); }
+  .type-pill.derivation { border-color:rgba(34,197,94,.5); color:var(--good); }
+  .side-label { font-size:12px; color:var(--muted); letter-spacing:.05em; font-weight:600; }
+  .content { font-size:17px; line-height:1.8; word-break:break-word; }
+  .content code { background:var(--card-sub); border:1px solid var(--border); padding:1px 6px; border-radius:6px; font-size:0.9em; }
+  .cloze-pill {
+    display:inline; cursor:pointer;
+    padding:1px 8px; margin:0 2px; border-radius:7px; font-size:0.95em;
+    background:var(--accent-soft); border:1px dashed var(--accent); color:var(--accent);
+    font-weight:600; line-height:1.6;
+  }
+  .cloze-pill.open {
+    background:rgba(34,197,94,.16); border:1px solid var(--good); color:var(--text);
+  }
+  .assist-row { display:flex; gap:8px; flex-wrap:wrap; margin-top:16px; }
+  .mini-btn { font-size:12px; padding:5px 11px; border-radius:8px; background:var(--card-sub); }
+  .hint-box {
+    display:none; margin-top:12px; padding:11px 14px; border-radius:10px;
+    background:var(--card-sub); border-left:3px solid var(--hard); font-size:14px; line-height:1.65;
+  }
+  .hint-box.shown { display:block; }
+  .steps-wrap { display:none; margin-top:16px; padding-top:14px; border-top:1px dashed var(--border); }
+  .steps-wrap.shown { display:block; }
+  .steps-header { display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
+  .steps-list { display:flex; flex-direction:column; gap:10px; }
+  .step-item {
+    background:var(--card-sub); border:1px solid var(--border); border-radius:12px;
+    padding:12px 14px; font-size:15px; line-height:1.7;
+  }
+  .step-num { display:inline-block; font-size:11px; font-weight:700; color:var(--accent); margin-bottom:4px; }
+  .divider { border:none; border-top:1px dashed var(--border); margin:20px 0 14px; }
+  .answer { display:none; }
+  .answer.shown { display:block; }
+  .source-ref { margin-top:14px; font-size:12px; color:var(--muted); }
+  .hint-footer { color:var(--muted); font-size:13px; text-align:center; margin-top:18px; }
+  .actions { display:flex; justify-content:center; gap:10px; margin-top:16px; flex-wrap:wrap; }
+  .btn-again { border-color:var(--again); color:var(--again); font-weight:600; }
+  .btn-hard { border-color:var(--hard); color:var(--hard); font-weight:600; }
+  .btn-good { border-color:var(--good); color:var(--good); font-weight:600; }
+  .btn-easy { border-color:var(--easy); color:var(--easy); font-weight:600; }
+  .nav { display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-top:14px; color:var(--muted); font-size:12.5px; }
+  @media (max-width:640px) {
+    .stats { grid-template-columns:repeat(2,1fr); }
+    .topbar-right { align-items:flex-start; }
+    .toolbar { justify-content:flex-start; }
+    .card { padding:20px 18px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1 id="title"></h1>
+      <div class="sub" id="subtitle"></div>
+    </div>
+    <div class="topbar-right">
+      <a class="btn-workbench" id="workbenchLink" href="http://127.0.0.1:18777/#deck=AI-%E4%B8%93%E4%B8%9A%E6%9C%9F%E6%9C%AB%E6%A0%B8%E5%BF%83%E5%85%AC%E5%BC%8F%E9%80%9F%E5%88%B7%E5%8D%A1" target="_blank" rel="noopener">🚀 在 AI 期末冲刺工作台打开 (FSRS-5)</a>
+      <div class="toolbar">
+        <button id="fAll" class="active" onclick="setFilter('all')">全部</button>
+        <button id="fHard" onclick="setFilter('hard')">只看重来/困难</button>
+        <button id="fAdv" onclick="setFilter('advanced')">挖空/推导</button>
+        <button onclick="shuffleDeck()">打乱顺序</button>
+        <button id="themeBtn" onclick="cycleTheme()">主题：深色</button>
+        <button onclick="resetProgress()">重置进度</button>
+      </div>
+    </div>
+  </header>
+  <div class="stats">
+    <div class="stat"><b id="sTotal">0</b><span>总题数</span></div>
+    <div class="stat"><b id="sGood" style="color:var(--good)">0</b><span>良好 / 容易</span></div>
+    <div class="stat"><b id="sHard" style="color:var(--hard)">0</b><span>困难</span></div>
+    <div class="stat"><b id="sAgain" style="color:var(--again)">0</b><span>重来</span></div>
+  </div>
+  <div class="card" id="card" onclick="toggleAnswer()">
+    <div>
+      <div class="badge-row">
+        <span class="side-label" id="counter"></span>
+        <div class="badges-right">
+          <span class="type-pill" id="cardTypeBadge"></span>
+          <span class="tag" id="tags"></span>
+        </div>
+      </div>
+      <div class="content" id="front"></div>
+      <div class="assist-row" id="assistRow" onclick="event.stopPropagation()">
+        <button type="button" class="mini-btn" id="hintBtn" style="display:none" onclick="toggleHint()">💡 显示提示 (H)</button>
+        <button type="button" class="mini-btn" id="stepNextBtn" style="display:none" onclick="revealNextStep()">🪜 下一步推导 (N)</button>
+        <button type="button" class="mini-btn" id="stepAllBtn" style="display:none" onclick="revealAllSteps()">展开全部推导</button>
+      </div>
+      <div class="hint-box" id="hintBox" onclick="event.stopPropagation()"></div>
+      <div class="steps-wrap" id="stepsWrap" onclick="event.stopPropagation()">
+        <div class="steps-header">
+          <span class="side-label" id="stepsCounter">分步推导过程</span>
+        </div>
+        <div class="steps-list" id="stepsList"></div>
+      </div>
+      <div class="answer" id="answerBox">
+        <hr class="divider">
+        <div class="side-label" style="margin-bottom:8px;">参考解析 / 核心结论</div>
+        <div class="content" id="back"></div>
+        <div class="source-ref" id="sourceRef"></div>
+      </div>
+    </div>
+    <div class="hint-footer" id="hintFooter">点击卡片空白处或按空格键 (Space) 翻转查看完整解析</div>
+  </div>
+  <div class="actions">
+    <button onclick="prevCard()">← 上一张</button>
+    <button class="btn-again" onclick="rate(1)">1 重来</button>
+    <button class="btn-hard" onclick="rate(2)">2 困难</button>
+    <button class="btn-good" onclick="rate(3)">3 良好</button>
+    <button class="btn-easy" onclick="rate(4)">4 容易</button>
+    <button onclick="nextCard()">下一张 →</button>
+  </div>
+  <div class="nav">
+    <span>快捷键：Space 翻转 · 1-4 自评 · H 提示 · N 下一步推导 · ←/→ 切卡</span>
+    <span id="statusText"></span>
+  </div>
+</div>
+<script>
+const DECK = {"schemaVersion":1,"deckName":"AI-专业期末核心公式速刷卡","slug":"AI-专业期末核心公式速刷卡","course":"人工智能专业核心课（ML/DL/概率/最优化/RL/搜索）","generatedBy":"ai-study-tools","updatedAt":"2026-12-19T05:49:46.116Z","cards":[{"id":"card_e5309d6fa8","cardType":"basic","front":"Transformer 的 Scaled Dot-Product Attention 公式是什么？为什么必须除以 $\\sqrt{d_k}$？","back":"公式：$$\\text{Attention}(Q,K,V)=\\text{softmax}\\left(\\frac{QK^T}{\\sqrt{d_k}}\\right)V$$\n原因：若 $q,k$ 各分量独立且均值 0 方差 1，则点积 $q^Tk$ 均值 0、方差为 $d_k$；$d_k$ 很大时点积绝对值过大，会将 Softmax 推入饱和区导致梯度消失。除以 $\\sqrt{d_k}$ 可把方差拉回 1。","hint":"回忆方差缩放性质：$\\text{Var}(aX)=a^2\\text{Var}(X)$，以及 Softmax 输入绝对值过大时的饱和梯度。","steps":["设 $q, k \\in \\mathbb{R}^{d_k}$ 各分量独立同分布，满足 $\\mathbb{E}[q_i]=\\mathbb{E}[k_i]=0,\\;\\text{Var}(q_i)=\\text{Var}(k_i)=1$。","计算点积方差：$\\text{Var}(q^T k) = \\sum_{i=1}^{d_k} \\text{Var}(q_i k_i) = \\sum_{i=1}^{d_k} \\mathbb{E}[q_i^2]\\mathbb{E}[k_i^2] = d_k$。","除以 $\\sqrt{d_k}$ 后：$\\text{Var}\\!\\left(\\frac{q^T k}{\\sqrt{d_k}}\\right)=\\frac{d_k}{d_k}=1$，防止 $d_k$ 很大时 Softmax 进入饱和区导致梯度消失。"],"tags":["深度学习","Transformer"],"sourceRef":"深度学习 · Transformer 核心机制 (Vaswani et al., 2017)"},{"id":"card_b5e8906bc7","cardType":"basic","front":"Softmax + 交叉熵损失对 logits $z_i$ 的梯度公式是什么？","back":"设 $p_i=\\text{softmax}(z)_i$，one-hot 标签为 $y_i$，交叉熵 $L=-\\sum_j y_j \\ln p_j$，则：$$\\frac{\\partial L}{\\partial z_i} = p_i - y_i$$\n记忆点：结构极其简洁（预测概率减去真实标签）；工程上计算 Softmax 时先减 $\\max(z)$ 防止指数溢出。","hint":"分情况讨论 $j=i$ 与 $j \\ne i$ 求 $\\frac{\\partial p_j}{\\partial z_i}$，再利用 one-hot 条件 $\\sum_j y_j = 1$ 化简。","steps":["由 $p_j = \\frac{e^{z_j}}{\\sum_k e^{z_k}}$ 得 Softmax 雅可比：$\\frac{\\partial p_j}{\\partial z_i} = p_j(\\delta_{ij} - p_i)$。","对 $L = -\\sum_j y_j \\ln p_j$ 应用链式法则：$$\\frac{\\partial L}{\\partial z_i} = -\\sum_j \\frac{y_j}{p_j}\\cdot p_j(\\delta_{ij}-p_i) = -y_i + p_i \\sum_j y_j$$","因 one-hot 标签满足 $\\sum_j y_j = 1$，化简得最终梯度：$\\frac{\\partial L}{\\partial z_i} = p_i - y_i$。"],"tags":["深度学习","反向传播"],"sourceRef":"深度学习 · 分类损失与反向传播必考推导"},{"id":"card_fb91745ff4","cardType":"basic","front":"L1 正则化与 L2 正则化的目标函数及几何区别（为什么 L1 更容易产生稀疏解）？","back":"L1（Lasso）：$L(w)+\\lambda\\|w\\|_1$；L2（Ridge）：$L(w)+\\lambda\\|w\\|_2^2$。\n几何直觉：L1 约束域是带尖角的菱形/超多面体，损失等高线极易在坐标轴顶点相切，使部分权重精确为 0（稀疏/特征选择）；L2 约束域是光滑圆球，切点一般不在坐标轴上，仅缩小权重防止过拟合。","hint":"画出二维权重平面 $(w_1, w_2)$ 上 $|w_1|+|w_2| \\le C$（菱形）与 $w_1^2+w_2^2 \\le C$（圆）和损失等高线的切点位置。","steps":[],"tags":["机器学习","正则化"],"sourceRef":"机器学习 · 线性模型正则化"},{"id":"card_87d9757c37","cardType":"basic","front":"写出偏差-方差分解（Bias-Variance Decomposition）公式，并说明欠拟合与过拟合分别对应什么？","back":"回归均方误差期望分解：$$\\mathbb{E}[(y-\\hat{f}(x))^2] = \\text{Bias}^2(\\hat{f}(x)) + \\text{Var}(\\hat{f}(x)) + \\sigma^2$$\n- 欠拟合：模型过简单 → 高偏差（High Bias）、低方差\n- 过拟合：模型过复杂 → 低偏差、高方差（High Variance）\n- $\\sigma^2$ 为不可约噪声。","hint":"在 $(y-\\hat{f}(x))^2$ 中同时加减 $f(x)$ 与 $\\mathbb{E}[\\hat{f}(x)]$，展开后利用噪声零均值独立性消去交叉项。","steps":["设真实生成模型 $y = f(x) + \\varepsilon$（$\\mathbb{E}[\\varepsilon]=0,\\;\\text{Var}(\\varepsilon)=\\sigma^2$），记 $\\bar{f}(x)=\\mathbb{E}[\\hat{f}(x)]$。","拆分 $y - \\hat{f} = (f - \\bar{f}) + (\\bar{f} - \\hat{f}) + \\varepsilon$，平方并求期望，交叉项因 $\\mathbb{E}[\\bar{f}-\\hat{f}]=0$ 与 $\\mathbb{E}[\\varepsilon]=0$ 全部消去。","汇总三项即得：$\\mathbb{E}[(y-\\hat{f})^2] = (f-\\bar{f})^2 + \\mathbb{E}[(\\hat{f}-\\bar{f})^2] + \\sigma^2 = \\text{Bias}^2 + \\text{Var} + \\sigma^2$。"],"tags":["机器学习","泛化理论"],"sourceRef":"机器学习 · 泛化误差分解"},{"id":"card_526d115be4","cardType":"basic","front":"SVM 硬间隔原始优化问题、对偶问题与 KKT 条件要点？","back":"原始问题：$$\\min_{w,b}\\frac{1}{2}\\|w\\|^2 \\quad \\text{s.t. } y_i(w^Tx_i+b)\\ge 1$$\n对偶问题：$$\\max_{\\alpha\\ge 0}\\sum_i \\alpha_i - \\frac{1}{2}\\sum_{i,j}\\alpha_i\\alpha_j y_i y_j x_i^T x_j \\quad \\text{s.t. } \\sum_i \\alpha_i y_i=0$$\n互补松弛：$\\alpha_i(y_i(w^Tx_i+b)-1)=0$，只有 $\\alpha_i\u003e0$ 的支持向量决定超平面！","hint":"构造拉格朗日函数 $L(w,b,\\alpha)$，分别令 $\\nabla_w L=0$ 与 $\\frac{\\partial L}{\\partial b}=0$ 代回消去原始变量。","steps":["引入乘子 $\\alpha_i \\ge 0$ 构造拉格朗日函数：$L(w,b,\\alpha)=\\frac{1}{2}\\|w\\|^2 - \\sum_i \\alpha_i [y_i(w^T x_i + b) - 1]$。","对原始变量求偏导置零：$\\nabla_w L = 0 \\Rightarrow w = \\sum_i \\alpha_i y_i x_i$；$\\frac{\\partial L}{\\partial b} = 0 \\Rightarrow \\sum_i \\alpha_i y_i = 0$。","代回 $L(w,b,\\alpha)$ 即得对偶问题；互补松弛 $\\alpha_i(y_i(w^Tx_i+b)-1)=0$ 表明仅支持向量（$\\alpha_i \u003e 0$）决定超平面。"],"tags":["机器学习","SVM"],"sourceRef":"机器学习 · 支持向量机 (SVM) 对偶推导"},{"id":"card_d227ff3457","cardType":"basic","front":"BatchNorm 与 LayerNorm 的归一化维度区别及各自适用场景？","back":"- BatchNorm（BN）：沿 Batch 维对每个通道计算均值/方差，依赖 Batch Size，推理期使用训练期滑动平均；适合 CNN/CV。\n- LayerNorm（LN）：对单个样本在特征维（Hidden Dim）独立归一化，不依赖 Batch Size、训练推理一致；适合 Transformer/NLP/RNN。","hint":"对比图像张量 $(N, C, H, W)$ 与序列张量 $(B, T, D)$ 各自计算均值和方差的归约维度。","steps":[],"tags":["深度学习","归一化"],"sourceRef":"深度学习 · 特征归一化对比"},{"id":"card_887c9b8d66","cardType":"basic","front":"ResNet 残差连接 $y = F(x) + x$ 为什么能缓解深层网络退化与梯度消失？","back":"反向传播时：$$\\frac{\\partial L}{\\partial x_l} = \\frac{\\partial L}{\\partial x_L}\\left(1 + \\frac{\\partial}{\\partial x_l}\\sum_{i=l}^{L-1} F(x_i)\\right)$$\n恒等分支提供了常数项 $1$ 的无损梯度高速公路，即使 $F$ 的梯度很小，总梯度也不会连乘衰减到 0；且拟合残差 $F(x)\\to 0$ 比直接拟合恒等映射容易得多。","hint":"将 $x_{l+1} = x_l + F(x_l)$ 从第 $l$ 层累加到第 $L$ 层，再对 $x_l$ 求导观察常数项 $1$。","steps":["递推展开残差块：$x_L = x_l + \\sum_{i=l}^{L-1} F(x_i, W_i)$。","由链式法则求梯度：$\\frac{\\partial L}{\\partial x_l} = \\frac{\\partial L}{\\partial x_L}\\left(1 + \\frac{\\partial}{\\partial x_l}\\sum_{i=l}^{L-1} F(x_i)\\right)$。","恒等分支提供的常数项 $1$ 保证梯度直接回传至浅层，不会因连乘衰减到 $0$。"],"tags":["深度学习","ResNet"],"sourceRef":"深度学习 · ResNet (He et al., 2016)"},{"id":"card_5eca35248c","cardType":"basic","front":"信息熵 $H(P)$、交叉熵 $H(P,Q)$、KL 散度 $D_{KL}(P\\|Q)$ 三者关系？KL 散度是否对称？","back":"$$D_{KL}(P\\|Q) = \\sum_x P(x)\\log\\frac{P(x)}{Q(x)} = H(P,Q) - H(P) \\ge 0$$\n- 非负性（Gibbs 不等式），当且仅当 $P=Q$ 时取 0；\n- **不对称**：$D_{KL}(P\\|Q) \\ne D_{KL}(Q\\|P)$，不满足三角不等式，不是严格度量；\n- 监督学习中 $P$ 固定，最小化交叉熵等价于最小化 KL 散度。","hint":"将 $\\log\\frac{P(x)}{Q(x)}$ 拆为 $\\log P(x) - \\log Q(x)$，利用 $\\ln t \\le t - 1$ 验证 Gibbs 不等式。","steps":[],"tags":["信息论","概率统计"],"sourceRef":"概率统计与信息论 · 分布散度基础"},{"id":"card_8ba034af51","cardType":"basic","front":"极大似然估计（MLE）与最大后验估计（MAP）的公式区别，以及 MAP 如何退化出 L2 / L1 正则化？","back":"- MLE：$\\hat{\\theta}_{MLE} = \\arg\\max_\\theta \\log P(D|\\theta)$\n- MAP：$\\hat{\\theta}_{MAP} = \\arg\\max_\\theta [\\log P(D|\\theta) + \\log P(\\theta)]$\n- 参数先验 $P(\\theta)$ 为高斯分布 → 导出 **L2 正则化**；\n- 参数先验 $P(\\theta)$ 为拉普拉斯分布 → 导出 **L1 正则化**。","hint":"对高斯先验 $\\mathcal{N}(0,\\tau^2 I)$ 与拉普拉斯先验 $\\text{Laplace}(0, b)$ 分别取负对数 $-\\log P(\\theta)$。","steps":["由贝叶斯定理 $P(\\theta|D) \\propto P(D|\\theta)P(\\theta)$，取对数即得 MAP 目标 $\\log P(D|\\theta) + \\log P(\\theta)$。","若 $P(\\theta) \\propto \\exp(-\\frac{\\|\\theta\\|_2^2}{2\\tau^2})$（高斯先验），则 $-\\log P(\\theta) = \\frac{1}{2\\tau^2}\\|\\theta\\|_2^2 + \\text{const}$ → **L2 正则**。","若 $P(\\theta) \\propto \\exp(-\\frac{\\|\\theta\\|_1}{b})$（拉普拉斯先验），则 $-\\log P(\\theta) = \\frac{1}{b}\\|\\theta\\|_1 + \\text{const}$ → **L1 正则**。"],"tags":["概率统计","参数估计"],"sourceRef":"概率统计 · 贝叶斯参数估计与正则化等价性"},{"id":"card_3445a398df","cardType":"basic","front":"决策树中 ID3、C4.5、CART 三者的划分准则与核心差异？","back":"- ID3：信息增益（偏向取值多的特征，仅分类）\n- C4.5：信息增益率（用分裂信息惩罚多值属性，支持连续特征和缺失值）\n- CART：分类用基尼指数（Gini）、回归用平方误差（MSE），且**严格二叉树**。","hint":"记住三代演进动机：信息增益偏向多值（ID3）→ 信息增益率惩罚（C4.5）→ 基尼/MSE 且严格二叉树（CART）。","steps":[],"tags":["机器学习","决策树"],"sourceRef":"机器学习 · 决策树划分准则"},{"id":"card_9e06b72da7","cardType":"basic","front":"Bagging（如随机森林）与 Boosting（如 AdaBoost / GBDT）的核心差异（从方差/偏差与并行性回答）？","back":"- Bagging：自助采样（Bootstrap）并行训练多个高方差强学习器再投票/平均，**主要降低方差（Variance）**。\n- Boosting：串行训练，后一个弱学习器重点拟合前面分错的样本或负梯度残差，**主要降低偏差（Bias）**。","hint":"从“采样方式、基学习器强弱、并行/串行、降方差还是降偏差”四个维度对比回答。","steps":[],"tags":["机器学习","集成学习"],"sourceRef":"机器学习 · 集成学习核心对比"},{"id":"card_f394d12f8b","cardType":"basic","front":"PCA 主成分分析的目标与矩阵求解结论？","back":"目标：寻找单位正交投影方向使投影后样本**方差最大**（等价于最小重构误差）。\n求解：中心化数据矩阵 $X$，求协方差矩阵 $S=\\frac{1}{n}X^TX$ 的特征分解（或对 $X$ 做 SVD），取前 $k$ 大特征值对应的单位特征向量构成投影矩阵 $W$。","hint":"最大化 $w^T S w$ 受限于 $w^T w = 1$，使用拉格朗日乘子法求驻点导出特征方程。","steps":["中心化数据后，单位方向 $w$ 上的投影方差为 $\\text{Var}(Xw) = \\frac{1}{n} w^T X^T X w = w^T S w$，约束 $w^T w = 1$。","构造拉格朗日函数 $\\mathcal{L}(w,\\lambda) = w^T S w - \\lambda(w^T w - 1)$，求梯度置零得 $Sw = \\lambda w$。","此时投影方差 $w^T S w = \\lambda w^T w = \\lambda$，故取协方差矩阵前 $k$ 大特征值对应的单位特征向量。"],"tags":["线性代数","降维"],"sourceRef":"矩阵论与机器学习 · PCA 特征分解推导"},{"id":"card_f6d3178b9b","cardType":"basic","front":"EM 算法（期望最大化）的 E 步与 M 步分别做什么？为什么保证对数似然单调不减？","back":"- E 步：固定当前参数 $\\theta^{(t)}$，求隐变量后验 $q(z)=P(z|x,\\theta^{(t)})$ 及完全数据对数似然期望 $Q(\\theta|\\theta^{(t)})$。\n- M 步：最大化 $Q(\\theta|\\theta^{(t)})$ 更新 $\\theta^{(t+1)}$。\n- 收敛性：由 Jensen 不等式构造对数似然的紧下界 ELBO，每次迭代下界单调上升，收敛到局部最优/驻点。","hint":"在 $\\log \\sum_z P(x,z|\\theta)$ 中引入隐变量分布 $q(z)$，再对凹函数 $\\log$ 应用 Jensen 不等式。","steps":["引入分布 $q(z)$：$\\log P(x|\\theta) = \\log \\sum_z q(z)\\frac{P(x,z|\\theta)}{q(z)} \\ge \\sum_z q(z)\\log\\frac{P(x,z|\\theta)}{q(z)} = \\text{ELBO}(q,\\theta)$。","E 步固定 $\\theta^{(t)}$ 令 $q(z)=P(z|x,\\theta^{(t)})$，使 Jensen 不等式取等号（紧下界相切）。","M 步固定 $q(z)$ 最大化 $Q(\\theta|\\theta^{(t)})$ 得 $\\theta^{(t+1)}$，保证 $\\log P(x|\\theta^{(t+1)}) \\ge \\text{ELBO}(q,\\theta^{(t+1)}) \\ge \\log P(x|\\theta^{(t)})$。"],"tags":["概率统计","EM算法"],"sourceRef":"概率统计 · EM 算法收敛性证明"},{"id":"card_573c17d461","cardType":"basic","front":"Adam 优化器的核心更新思路是什么？为什么要做偏差修正（Bias Correction）？","back":"结合一阶矩（动量 $m_t=\\beta_1 m_{t-1}+(1-\\beta_1)g_t$）和二阶矩（自适应步长 $v_t=\\beta_2 v_{t-1}+(1-\\beta_2)g_t^2$）。\n偏差修正：$\\hat{m}_t=\\frac{m_t}{1-\\beta_1^t},\\;\\hat{v}_t=\\frac{v_t}{1-\\beta_2^t}$，因为 $m_0=v_0=0$，训练初期滑动平均严重偏向 0，需除以 $1-\\beta^t$ 消除冷启动偏差。","hint":"将递推式 $m_t = (1-\\beta_1)\\sum_{i=1}^t \\beta_1^{t-i} g_i$ 展开并对等比数列系数求和。","steps":["由 $m_0 = 0$ 展开一阶矩递推：$m_t = (1-\\beta_1)\\sum_{i=1}^t \\beta_1^{t-i} g_i$。","假设梯度分布平稳（$\\mathbb{E}[g_i] \\approx g$），利用等比数列求和得 $\\mathbb{E}[m_t] \\approx g \\cdot (1-\\beta_1)\\frac{1-\\beta_1^t}{1-\\beta_1} = (1-\\beta_1^t)g$。","因此令 $\\hat{m}_t = \\frac{m_t}{1-\\beta_1^t}$、$\\hat{v}_t = \\frac{v_t}{1-\\beta_2^t}$ 消除训练初期偏向 $0$ 的偏差。"],"tags":["最优化","深度学习"],"sourceRef":"最优化与深度学习 · Adam (Kingma & Ba, 2015)"},{"id":"card_5a4ea1eac6","cardType":"basic","front":"写出 MDP 的 Bellman 最优方程（状态价值 $V^*(s)$ 与动作价值 $Q^*(s,a)$）","back":"$$V^*(s) = \\max_a \\left[ R(s,a) + \\gamma \\sum_{s'} P(s'|s,a) V^*(s') \\right]$$\n$$Q^*(s,a) = R(s,a) + \\gamma \\sum_{s'} P(s'|s,a) \\max_{a'} Q^*(s',a')$$\n注：Bellman 最优算子在 $\\gamma \\in [0,1)$ 下是 $\\gamma$-压缩映射，存在唯一不动点。","hint":"区分 Bellman 期望方程（按策略 $\\pi$ 求和）与最优方程（取 $\\max_a$），留意 $V^*$ 与 $Q^*$ 中 $\\max$ 的位置差异。","steps":[],"tags":["强化学习","MDP"],"sourceRef":"强化学习 · 马尔可夫决策过程 (MDP)"},{"id":"card_4e97f6a63f","cardType":"basic","front":"A* 搜索算法 $f(n)=g(n)+h(n)$ 中，可采纳性（Admissible）与一致性（Consistent）的区别？","back":"- 可采纳性：$0 \\le h(n) \\le h^*(n)$（绝不高估到目标的真实代价），保证**树搜索**找到最优解。\n- 一致性（单调性）：$h(n) \\le c(n,a,n') + h(n')$（三角不等式），满足一致性必可采纳，且保证**图搜索**首次出队节点即最优。","hint":"区分“到目标总代价绝不高估”与“相邻节点单步三角不等式”，以及树搜索 vs 图搜索的差异。","steps":[],"tags":["人工智能导论","启发式搜索"],"sourceRef":"人工智能导论 · A* 启发式搜索性质"},{"id":"card_94c70bad6b","cardType":"basic","front":"极大极小搜索（Minimax）与 Alpha-Beta 剪枝中，$\\alpha$ 和 $\\beta$ 的含义与剪枝条件？","back":"- $\\alpha$：MAX 玩家沿当前路径已保证的**下界（最低收益）**；\n- $\\beta$：MIN 玩家沿当前路径已保证的**上界（对手最高收益）**；\n- 剪枝条件：只要出现 $\\alpha \\ge \\beta$ 立即剪枝（最优排序下复杂度可从 $O(b^d)$ 降到 $O(b^{d/2})$）。","hint":"$\\alpha$ 在 MAX 节点更新（取较大值），$\\beta$ 在 MIN 节点更新（取较小值）；出现 $\\alpha \\ge \\beta$ 立即剪枝。","steps":[],"tags":["人工智能导论","博弈搜索"],"sourceRef":"人工智能导论 · 对抗搜索与剪枝"},{"id":"card_113bd336bb","cardType":"basic","front":"卷积层输出尺寸公式（输入 $H$、卷积核 $K$、填充 $P$、步长 $S$、空洞率 $D$）？","back":"标准卷积：$$H_{out} = \\left\\lfloor \\frac{H + 2P - K}{S} \\right\\rfloor + 1$$\n含空洞卷积（有效核大小 $K_{eff} = D(K-1)+1$）：$$H_{out} = \\left\\lfloor \\frac{H + 2P - D(K-1) - 1}{S} \\right\\rfloor + 1$$","hint":"有效卷积核尺寸 $K_{\\text{eff}} = D(K-1)+1$，输出步数等于 $(H + 2P - K_{\\text{eff}})/S$ 向下取整再加 $1$。","steps":[],"tags":["计算机视觉","CNN"],"sourceRef":"计算机视觉 · CNN 特征图维度计算"},{"id":"card_14c746015b","cardType":"cloze","front":"矩阵奇异值分解（SVD）将任意实矩阵 $A \\in \\mathbb{R}^{m \\times n}$ 分解为 {{c1::$A = U \\Sigma V^T$::SVD 矩阵分解形式}}，其中 $U, V$ 为正交矩阵；非零奇异值 $\\sigma_i$ 等于 {{c2::$\\sqrt{\\lambda_i(A^T A)}$::与特征值的关系}}；由 Eckart-Young 定理，最优秩-$k$ 近似在 Frobenius 范数下的最小误差为 {{c3::$\\sqrt{\\sum_{i=k+1}^{r}\\sigma_i^2}$::截断奇异值尾项}}。","back":"完整结论：\n- 分解形式：$A = U \\Sigma V^T$（$U \\in \\mathbb{R}^{m \\times m}$ 列为左奇异向量，$V \\in \\mathbb{R}^{n \\times n}$ 列为右奇异向量）\n- 与特征分解联系：$A^T A = V (\\Sigma^T \\Sigma) V^T$，故 $\\sigma_i = \\sqrt{\\lambda_i(A^T A)}$，矩阵秩 $r$ 等于非零奇异值个数\n- Eckart-Young 低秩近似：截断保留前 $k$ 个最大奇异值 $A_k = \\sum_{i=1}^k \\sigma_i u_i v_i^T$，谱范数误差为 $\\sigma_{k+1}$，Frobenius 范数误差为 $\\sqrt{\\sum_{i=k+1}^{r} \\sigma_i^2}$。","hint":"联系 $A^T A$ 的对称正半定特征分解与低秩矩阵压缩（PCA / LoRA 的数学基础）。","steps":[],"tags":["矩阵论","线性代数","SVD"],"sourceRef":"矩阵论与线性代数 · 奇异值分解高频考点"},{"id":"card_537e893a43","cardType":"cloze","front":"对于 $L$-光滑、$\\mu$-强凸目标函数（条件数 $\\kappa = L/\\mu$），梯度下降采用经典固定步长 {{c1::$\\eta = 1/L$::光滑性保证下降的步长}} 时以线性速率收敛，每步函数值误差收缩因子为 {{c2::$1 - \\mu/L$::含 $\\mu, L$ 的收缩因子}}；而若仅凸且 $L$-光滑，收敛速率退化为 {{c3::$O(1/k)$::次线性速率}}；使用 Nesterov 加速梯度（NAG）可将其提升至 {{c4::$O(1/k^2)$::加速后一阶最优速率}}。","back":"- $L$-光滑 + $\\mu$-强凸（$\\eta = 1/L$）：线性收敛，$f(x_k) - f(x^*) \\le (1 - \\mu/L)^k (f(x_0) - f(x^*))$，迭代复杂度 $O(\\kappa \\log(1/\\varepsilon))$\n- 仅凸 + $L$-光滑：次线性收敛 $O(1/k)$\n- Nesterov 加速梯度（NAG）：凸光滑下达到最优一阶速率 $O(1/k^2)$，强凸下收缩因子改善为 $1 - 1/\\sqrt{\\kappa}$。","hint":"回忆 $L$-光滑的二次上界（Descent Lemma）与条件数 $\\kappa = L/\\mu$ 对一阶优化收敛速度的决定作用。","steps":[],"tags":["最优化","梯度下降","收敛率"],"sourceRef":"最优化方法 · 凸优化与一阶算法收敛分析"},{"id":"card_bfb906d0e9","cardType":"cloze","front":"强化学习中，Q-Learning 的单步 TD 更新目标为 {{c1::$r + \\gamma \\max_{a'} Q(s', a')$::贪心最优动作价值}}，属于 {{c2::异策略（Off-policy）::On-policy 还是 Off-policy？}} 算法；而 SARSA 的更新目标为 {{c3::$r + \\gamma Q(s', a')$::实际采样动作价值}}，属于 {{c4::同策略（On-policy）::On-policy 还是 Off-policy？}} 算法。","back":"- **Q-Learning（Off-policy）**：$Q(s,a) \\leftarrow Q(s,a) + \\alpha\\big[r + \\gamma \\max_{a'} Q(s',a') - Q(s,a)\\big]$。行为策略（如 $\\varepsilon$-greedy）负责探索，目标策略直接取 $\\max$ 逼近最优 $Q^*$（经典悬崖行走中贴边走最短最优路径）。\n- **SARSA（On-policy）**：$Q(s,a) \\leftarrow Q(s,a) + \\alpha\\big[r + \\gamma Q(s',a') - Q(s,a)\\big]$。使用当前策略真实采样的下一动作 $a'$ 更新，考虑了探索风险（悬崖行走中会选择远离悬崖的安全路径）。","hint":"对比经典 Cliff Walking（悬崖行走）实验中 Q-Learning 与 SARSA 的收敛路径差异。","steps":[],"tags":["强化学习","TD学习","Q-Learning"],"sourceRef":"强化学习 · 时序差分（TD）控制核心对比"},{"id":"card_fdea2a4823","cardType":"derivation","front":"【分步推导】推导变分自编码器（VAE）的证据下界（ELBO），并说明两项损失的直观含义。","back":"最终 ELBO 目标：$$\\log p_\\theta(x) \\ge \\mathcal{L}(\\theta,\\phi;x) = \\mathbb{E}_{q_\\phi(z|x)}[\\log p_\\theta(x|z)] - D_{KL}\\big(q_\\phi(z|x)\\,\\|\\,p(z)\\big)$$\n- 第一项 $\\mathbb{E}_{q_\\phi(z|x)}[\\log p_\\theta(x|z)]$：**重构项**，鼓励解码器从潜变量 $z$ 准确还原输入 $x$；\n- 第二项 $-D_{KL}(q_\\phi(z|x)\\|p(z))$：**正则项**，约束编码器后验分布贴近先验 $p(z)=\\mathcal{N}(0,I)$；\n- 工程训练采用重参数化技巧 $z = \\mu_\\phi(x) + \\sigma_\\phi(x) \\odot \\varepsilon,\\;\\varepsilon \\sim \\mathcal{N}(0,I)$ 使梯度可穿过随机采样节点。","hint":"引入近似后验 $q_\\phi(z|x)$，在 $\\log p_\\theta(x) = \\log \\int p_\\theta(x,z)\\,dz$ 中乘除 $q_\\phi(z|x)$ 再应用 Jensen 不等式。","steps":["写出边际对数似然并引入变分分布 $q_\\phi(z|x)$：$$\\log p_\\theta(x) = \\log \\int p_\\theta(x,z)\\,dz = \\log \\int q_\\phi(z|x)\\frac{p_\\theta(x,z)}{q_\\phi(z|x)}\\,dz$$","对凹函数 $\\log(\\cdot)$ 应用 Jensen 不等式：$$\\log p_\\theta(x) \\ge \\int q_\\phi(z|x)\\log\\frac{p_\\theta(x,z)}{q_\\phi(z|x)}\\,dz = \\mathbb{E}_{q_\\phi(z|x)}\\!\\left[\\log\\frac{p_\\theta(x|z)p(z)}{q_\\phi(z|x)}\\right]$$","拆分联合分布 $p_\\theta(x,z)=p_\\theta(x|z)p(z)$：$$\\mathcal{L}(\\theta,\\phi;x) = \\mathbb{E}_{q_\\phi(z|x)}[\\log p_\\theta(x|z)] - \\mathbb{E}_{q_\\phi(z|x)}\\!\\left[\\log\\frac{q_\\phi(z|x)}{p(z)}\\right]$$","识别第二项即为 KL 散度，且精确差值为非负项 $D_{KL}(q_\\phi(z|x)\\|p_\\theta(z|x)) \\ge 0$：$$\\log p_\\theta(x) = \\underbrace{\\mathbb{E}_{q_\\phi(z|x)}[\\log p_\\theta(x|z)] - D_{KL}(q_\\phi(z|x)\\|p(z))}_{\\text{ELBO}} + D_{KL}(q_\\phi(z|x)\\|p_\\theta(z|x))$$"],"tags":["概率统计","深度学习","VAE","ELBO"],"sourceRef":"深度生成模型 · 变分推断必考推导"},{"id":"card_88100fffc5","cardType":"derivation","front":"【分步推导】推导岭回归（Ridge Regression / L2 正则化最小二乘）的闭式解 $\\hat{w}_{\\text{ridge}}$，并证明其系数矩阵始终可逆。","back":"闭式解：$$\\hat{w}_{\\text{ridge}} = (X^T X + \\lambda I)^{-1} X^T y \\quad (\\lambda \u003e 0)$$\n可逆性证明：$X^T X$ 半正定（特征值 $\\mu_i \\ge 0$），加上 $\\lambda I$ 后所有特征值平移为 $\\mu_i + \\lambda \\ge \\lambda \u003e 0$，故 $X^T X + \\lambda I$ 严格对称正定、必可逆，且条件数显著改善，有效缓解多重共线性与过拟合。","hint":"将目标函数展开为矩阵二次型，对向量 $w$ 求矩阵梯度并置零；再用二次型正定性证明可逆。","steps":["写出岭回归矩阵目标函数（$\\lambda \u003e 0$）：$$J(w) = \\|Xw - y\\|_2^2 + \\lambda \\|w\\|_2^2 = (Xw-y)^T(Xw-y) + \\lambda w^T w$$","展开矩阵二次项：$$J(w) = w^T X^T X w - 2 y^T X w + y^T y + \\lambda w^T w$$","对 $w$ 求矩阵梯度（利用对称矩阵梯度 $\\nabla_w(w^T A w)=2Aw$）：$$\\nabla_w J(w) = 2 X^T X w - 2 X^T y + 2\\lambda w = 2\\big((X^T X + \\lambda I)w - X^T y\\big)$$","令 $\\nabla_w J(w) = 0$ 得 $(X^T X + \\lambda I)w = X^T y$。对任意非零向量 $v$，有 $v^T(X^T X + \\lambda I)v = \\|Xv\\|_2^2 + \\lambda\\|v\\|_2^2 \u003e 0$，故系数矩阵严格正定必可逆，得唯一全局解 $\\hat{w}_{\\text{ridge}} = (X^T X + \\lambda I)^{-1} X^T y$。"],"tags":["机器学习","矩阵论","岭回归"],"sourceRef":"机器学习与矩阵论 · 线性回归正则化闭式解"},{"id":"card_a482e855d7","cardType":"derivation","front":"【分步推导】推导逻辑回归（Logistic Regression）的负对数似然梯度 $\\nabla_w L(w)$，并判断其是否为凸优化问题。","back":"梯度：$$\\nabla_w L(w) = \\sum_{i=1}^n (\\hat{y}_i - y_i) x_i = X^T(\\hat{y} - y), \\quad \\hat{y}_i = \\sigma(w^T x_i)$$\n凸性结论：Hessian 矩阵 $H(w) = X^T R X$，其中对角阵 $R_{ii} = \\hat{y}_i(1-\\hat{y}_i) \u003e 0$；对任意向量 $v$ 有 $v^T H v = \\sum_i R_{ii}(x_i^T v)^2 \\ge 0$，故 $H \\succeq 0$，$L(w)$ 是全局**凸函数**（无非全局局部极小点）！","hint":"利用 Sigmoid 导数恒等式 $\\sigma'(z) = \\sigma(z)(1-\\sigma(z))$ 化简链式法则，再求二阶导得 Hessian 矩阵。","steps":["写出单样本伯努利负对数似然（交叉熵），设 $z_i = w^T x_i$，$\\hat{y}_i = \\sigma(z_i) = \\frac{1}{1+e^{-z_i}}$：$$\\ell_i(w) = -\\big[y_i \\ln \\hat{y}_i + (1-y_i)\\ln(1-\\hat{y}_i)\\big]$$","利用 Sigmoid 导数 $\\frac{d\\hat{y}_i}{dz_i} = \\hat{y}_i(1-\\hat{y}_i)$，对 $z_i$ 求导并通分消元：$$\\frac{\\partial \\ell_i}{\\partial z_i} = -\\left(\\frac{y_i}{\\hat{y}_i} - \\frac{1-y_i}{1-\\hat{y}_i}\\right)\\hat{y}_i(1-\\hat{y}_i) = \\hat{y}_i - y_i$$","由链式法则 $\\frac{\\partial z_i}{\\partial w} = x_i$，对全部样本求和得梯度：$$\\nabla_w L(w) = \\sum_{i=1}^n (\\hat{y}_i - y_i)x_i = X^T(\\hat{y} - y)$$","再求二阶导得 Hessian：$H(w) = \\sum_{i=1}^n \\hat{y}_i(1-\\hat{y}_i) x_i x_i^T = X^T R X$（$R_{ii} = \\hat{y}_i(1-\\hat{y}_i) \u003e 0$）。因 $v^T H(w) v = \\sum_i R_{ii}(x_i^T v)^2 \\ge 0$，故 $H(w) \\succeq 0$，损失函数全局凸！"],"tags":["机器学习","最优化","逻辑回归"],"sourceRef":"机器学习与最优化 · 广义线性模型梯度与凸性证明"}]};
+const STORAGE_KEY = "ai_finals_deck_v2_" + DECK.slug;
+const THEME_KEY = "ai_finals_offline_theme";
+const THEMES = [
+  { id: "dark", cls: "", label: "主题：深色" },
+  { id: "light", cls: "theme-light", label: "主题：亮色" },
+  { id: "paper", cls: "theme-paper", label: "主题：护眼纸" }
+];
+let ratings = {};
+try { ratings = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); } catch {}
+let order = DECK.cards.map((_, i) => i);
+let filterMode = "all";
+let pos = 0;
+let revealed = false;
+let hintShown = false;
+let stepsShown = 0;
+let openedClozes = new Set();
+let themeIdx = Math.max(0, THEMES.findIndex((t) => t.id === localStorage.getItem(THEME_KEY)));
+
+function applyTheme() {
+  document.body.classList.remove("theme-light", "theme-paper");
+  if (THEMES[themeIdx].cls) document.body.classList.add(THEMES[themeIdx].cls);
+  document.getElementById("themeBtn").textContent = THEMES[themeIdx].label;
+  localStorage.setItem(THEME_KEY, THEMES[themeIdx].id);
+}
+function cycleTheme() {
+  themeIdx = (themeIdx + 1) % THEMES.length;
+  applyTheme();
+}
+
+document.getElementById("title").textContent = DECK.deckName;
+document.getElementById("subtitle").textContent = "课程：" + (DECK.course || "人工智能专业期末复习") + " · 100% 离线 KaTeX 渲染 · 进度自动保存在本地";
+applyTheme();
+
+function escapeHtml(s) {
+  return String(s || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function protectMath(raw, tokens) {
+  const s = String(raw || "");
+  let out = "";
+  let i = 0;
+  while (i < s.length) {
+    if (s[i] === "\\" && i + 1 < s.length) {
+      if (s[i + 1] === "[") {
+        const end = s.indexOf("\\]", i + 2);
+        if (end !== -1) {
+          tokens.push(s.slice(i, end + 2));
+          out += "\u0001M" + (tokens.length - 1) + "\u0002";
+          i = end + 2;
+          continue;
+        }
+      } else if (s[i + 1] === "(") {
+        const end = s.indexOf("\\)", i + 2);
+        if (end !== -1) {
+          tokens.push(s.slice(i, end + 2));
+          out += "\u0001M" + (tokens.length - 1) + "\u0002";
+          i = end + 2;
+          continue;
+        }
+      }
+      out += s[i] + s[i + 1];
+      i += 2;
+      continue;
+    }
+    if (s[i] === "$" && s[i + 1] === "$") {
+      const end = s.indexOf("$$", i + 2);
+      if (end !== -1) {
+        tokens.push(s.slice(i, end + 2));
+        out += "\u0001M" + (tokens.length - 1) + "\u0002";
+        i = end + 2;
+        continue;
+      }
+    }
+    if (s[i] === "$") {
+      let j = i + 1;
+      let found = -1;
+      while (j < s.length && s[j] !== "\n") {
+        if (s[j] === "\\" && j + 1 < s.length) { j += 2; continue; }
+        if (s[j] === "$") { found = j; break; }
+        j++;
+      }
+      if (found > i + 1) {
+        tokens.push(s.slice(i, found + 1));
+        out += "\u0001M" + (tokens.length - 1) + "\u0002";
+        i = found + 1;
+        continue;
+      }
+    }
+    out += s[i];
+    i++;
+  }
+  return out;
+}
+
+function formatTextSegment(raw) {
+  const tokens = [];
+  let s = protectMath(raw, tokens);
+  s = escapeHtml(s);
+  s = s.replace(/\*\*([^*]+?)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/`([^`]+?)`/g, "<code>$1</code>");
+  s = s.replace(/\r?\n/g, "<br>");
+  return s.replace(/\u0001M(\d+)\u0002/g, (_, idx) => escapeHtml(tokens[Number(idx)]));
+}
+
+function parseClozeSegments(raw) {
+  const s = String(raw || "");
+  const parts = [];
+  let i = 0;
+  let textStart = 0;
+  while (i < s.length) {
+    if (s[i] === "{" && s[i + 1] === "{" && (s[i + 2] === "c" || s[i + 2] === "C")) {
+      let k = i + 3;
+      while (k < s.length && s[k] >= "0" && s[k] <= "9") k++;
+      if (k > i + 3 && s[k] === ":" && s[k + 1] === ":") {
+        let j = k + 2;
+        let depth = 0;
+        let splitAt = -1;
+        let closeAt = -1;
+        while (j < s.length) {
+          if (s[j] === "\\" && j + 1 < s.length) { j += 2; continue; }
+          if (s[j] === "{") { depth++; j++; continue; }
+          if (s[j] === "}") {
+            if (depth === 0 && s[j + 1] === "}") { closeAt = j; break; }
+            if (depth > 0) depth--;
+            j++;
+            continue;
+          }
+          if (depth === 0 && s[j] === ":" && s[j + 1] === ":") {
+            splitAt = j;
+            j += 2;
+            continue;
+          }
+          j++;
+        }
+        if (closeAt !== -1) {
+          if (i > textStart) parts.push({ kind: "text", value: s.slice(textStart, i) });
+          const innerStart = k + 2;
+          const answer = splitAt !== -1 ? s.slice(innerStart, splitAt) : s.slice(innerStart, closeAt);
+          const hint = splitAt !== -1 ? s.slice(splitAt + 2, closeAt).trim() : "";
+          parts.push({ kind: "cloze", answer, hint });
+          i = closeAt + 2;
+          textStart = i;
+          continue;
+        }
+      }
+    }
+    if (s[i] === "=" && s[i + 1] === "=") {
+      const end = s.indexOf("==", i + 2);
+      if (end > i + 2 && !s.slice(i + 2, end).includes("\n")) {
+        if (i > textStart) parts.push({ kind: "text", value: s.slice(textStart, i) });
+        parts.push({ kind: "cloze", answer: s.slice(i + 2, end), hint: "" });
+        i = end + 2;
+        textStart = i;
+        continue;
+      }
+    }
+    i++;
+  }
+  if (textStart < s.length) parts.push({ kind: "text", value: s.slice(textStart) });
+  return parts;
+}
+
+function renderRichHtml(raw, isRevealed, interactiveCloze) {
+  const parts = parseClozeSegments(raw);
+  let clozeIdx = 0;
+  return parts.map((p) => {
+    if (p.kind === "text") return formatTextSegment(p.value);
+    const idx = clozeIdx++;
+    const open = isRevealed || !interactiveCloze || openedClozes.has(idx);
+    const label = open ? formatTextSegment(p.answer) : escapeHtml(p.hint ? "[ " + p.hint + " ]" : "[ ••• ]");
+    return '<span role="button" tabindex="0" class="cloze-pill' + (open ? " open" : "") + '" onclick="toggleCloze(event,' + idx + ')" title="点击展开或隐藏该空">' + label + "</span>";
+  }).join("");
+}
+
+function cardRatingKey(idx) {
+  return DECK.cards[idx].id || String(idx);
+}
+
+function filteredIndices() {
+  if (filterMode === "hard") {
+    return order.filter((i) => {
+      const r = ratings[cardRatingKey(i)];
+      return r !== 3 && r !== 4;
+    });
+  }
+  if (filterMode === "advanced") {
+    return order.filter((i) => {
+      const c = DECK.cards[i];
+      return c.cardType === "cloze" || c.cardType === "derivation" || (Array.isArray(c.steps) && c.steps.length > 0);
+    });
+  }
+  return order;
+}
+
+function updateStats() {
+  let good = 0, hard = 0, again = 0;
+  DECK.cards.forEach((_, i) => {
+    const r = ratings[cardRatingKey(i)];
+    if (r === 3 || r === 4) good++;
+    else if (r === 2) hard++;
+    else if (r === 1) again++;
+  });
+  document.getElementById("sTotal").textContent = DECK.cards.length;
+  document.getElementById("sGood").textContent = good;
+  document.getElementById("sHard").textContent = hard;
+  document.getElementById("sAgain").textContent = again;
+}
+
+function renderMath() {
+  if (window.renderMathInElement) {
+    renderMathInElement(document.getElementById("card"), {
+      delimiters: [
+        { left: "$$", right: "$$", display: true },
+        { left: "\\[", right: "\\]", display: true },
+        { left: "$", right: "$", display: false },
+        { left: "\\(", right: "\\)", display: false }
+      ],
+      throwOnError: false
+    });
+  }
+}
+
+function resetCardViewState() {
+  revealed = false;
+  hintShown = false;
+  stepsShown = 0;
+  openedClozes = new Set();
+}
+
+function render() {
+  updateStats();
+  const list = filteredIndices();
+  if (list.length === 0) {
+    document.getElementById("counter").textContent = "全部通关！";
+    document.getElementById("cardTypeBadge").textContent = "完成";
+    document.getElementById("cardTypeBadge").className = "type-pill";
+    document.getElementById("tags").textContent = "🎉 已完成当前筛选";
+    document.getElementById("front").textContent = "当前筛选下已无待复习卡片！点击「全部」可再复习一遍。";
+    document.getElementById("back").textContent = "";
+    document.getElementById("hintBtn").style.display = "none";
+    document.getElementById("stepNextBtn").style.display = "none";
+    document.getElementById("stepAllBtn").style.display = "none";
+    document.getElementById("hintBox").classList.remove("shown");
+    document.getElementById("stepsWrap").classList.remove("shown");
+    document.getElementById("answerBox").classList.remove("shown");
+    document.getElementById("hintFooter").style.display = "none";
+    return;
+  }
+  if (pos >= list.length) pos = 0;
+  if (pos < 0) pos = list.length - 1;
+  const idx = list[pos];
+  const card = DECK.cards[idx];
+  const steps = Array.isArray(card.steps) ? card.steps : [];
+  const visibleSteps = revealed ? steps.length : Math.min(stepsShown, steps.length);
+
+  document.getElementById("counter").textContent = "第 " + (pos + 1) + " / " + list.length + " 张";
+  const typeEl = document.getElementById("cardTypeBadge");
+  if (card.cardType === "cloze") { typeEl.textContent = "完形填空"; typeEl.className = "type-pill cloze"; }
+  else if (card.cardType === "derivation") { typeEl.textContent = "分步推导"; typeEl.className = "type-pill derivation"; }
+  else { typeEl.textContent = "核心概念"; typeEl.className = "type-pill"; }
+
+  document.getElementById("tags").textContent = (card.tags && card.tags.length) ? card.tags.join(" · ") : (DECK.course || "考点");
+  document.getElementById("front").innerHTML = renderRichHtml(card.front, revealed, true);
+  document.getElementById("back").innerHTML = renderRichHtml(card.back, true, false);
+
+  const hintBtn = document.getElementById("hintBtn");
+  const hintBox = document.getElementById("hintBox");
+  if (card.hint) {
+    hintBtn.style.display = "inline-block";
+    hintBtn.textContent = hintShown ? "💡 隐藏提示 (H)" : "💡 显示提示 (H)";
+    hintBox.innerHTML = "<strong>思路提示：</strong>" + formatTextSegment(card.hint);
+    hintBox.classList.toggle("shown", hintShown);
+  } else {
+    hintBtn.style.display = "none";
+    hintBox.classList.remove("shown");
+  }
+
+  const stepNextBtn = document.getElementById("stepNextBtn");
+  const stepAllBtn = document.getElementById("stepAllBtn");
+  const stepsWrap = document.getElementById("stepsWrap");
+  const stepsList = document.getElementById("stepsList");
+  if (steps.length > 0) {
+    const remaining = steps.length - visibleSteps;
+    stepNextBtn.style.display = remaining > 0 ? "inline-block" : "none";
+    stepNextBtn.textContent = "🪜 下一步推导 (" + visibleSteps + "/" + steps.length + ") [N]";
+    stepAllBtn.style.display = remaining > 1 ? "inline-block" : "none";
+    stepsWrap.classList.toggle("shown", visibleSteps > 0);
+    document.getElementById("stepsCounter").textContent = "分步推导（已展开 " + visibleSteps + " / " + steps.length + " 步）";
+    stepsList.innerHTML = steps.slice(0, visibleSteps).map((st, sIdx) => (
+      '<div class="step-item"><div class="step-num">STEP ' + (sIdx + 1) + '</div><div>' + formatTextSegment(st) + "</div></div>"
+    )).join("");
+  } else {
+    stepNextBtn.style.display = "none";
+    stepAllBtn.style.display = "none";
+    stepsWrap.classList.remove("shown");
+    stepsList.innerHTML = "";
+  }
+
+  document.getElementById("answerBox").classList.toggle("shown", revealed);
+  document.getElementById("sourceRef").textContent = card.sourceRef ? ("出处：" + card.sourceRef) : "";
+  document.getElementById("hintFooter").style.display = revealed ? "none" : "block";
+
+  const r = ratings[cardRatingKey(idx)];
+  const labels = { 1: "重来", 2: "困难", 3: "良好", 4: "容易" };
+  document.getElementById("statusText").textContent = "当前自评：" + (labels[r] || "未评估");
+  renderMath();
+}
+
+function toggleCloze(e, idx) {
+  e.stopPropagation();
+  if (openedClozes.has(idx)) openedClozes.delete(idx);
+  else openedClozes.add(idx);
+  render();
+}
+function toggleHint() { hintShown = !hintShown; render(); }
+function revealNextStep() {
+  const list = filteredIndices();
+  if (!list.length) return;
+  const steps = DECK.cards[list[pos]].steps || [];
+  if (stepsShown < steps.length) { stepsShown++; render(); }
+}
+function revealAllSteps() {
+  const list = filteredIndices();
+  if (!list.length) return;
+  stepsShown = (DECK.cards[list[pos]].steps || []).length;
+  render();
+}
+function toggleAnswer() { revealed = !revealed; render(); }
+function nextCard() { resetCardViewState(); pos++; render(); }
+function prevCard() { resetCardViewState(); pos--; render(); }
+function rate(level) {
+  const list = filteredIndices();
+  if (!list.length) return;
+  ratings[cardRatingKey(list[pos])] = level;
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(ratings));
+  resetCardViewState();
+  if (filterMode !== "hard" || (level !== 3 && level !== 4)) pos++;
+  render();
+}
+function setFilter(mode) {
+  filterMode = mode; pos = 0; resetCardViewState();
+  document.getElementById("fAll").classList.toggle("active", mode === "all");
+  document.getElementById("fHard").classList.toggle("active", mode === "hard");
+  document.getElementById("fAdv").classList.toggle("active", mode === "advanced");
+  render();
+}
+function shuffleDeck() {
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [order[i], order[j]] = [order[j], order[i]];
+  }
+  pos = 0; resetCardViewState(); render();
+}
+function resetProgress() {
+  if (!confirm("确定清空本牌组的离线自评记录？")) return;
+  ratings = {}; localStorage.removeItem(STORAGE_KEY); pos = 0; resetCardViewState(); render();
+}
+window.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.code === "Space") { e.preventDefault(); toggleAnswer(); }
+  else if (e.key === "ArrowRight") nextCard();
+  else if (e.key === "ArrowLeft") prevCard();
+  else if (e.key === "1") rate(1);
+  else if (e.key === "2") rate(2);
+  else if (e.key === "3") rate(3);
+  else if (e.key === "4") rate(4);
+  else if (e.key === "h" || e.key === "H") toggleHint();
+  else if (e.key === "n" || e.key === "N") revealNextStep();
+});
+window.addEventListener("load", render);
+</script>
+</body>
+</html>

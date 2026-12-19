@@ -1,0 +1,15 @@
+# Runtime user state & personal study data
+app/data/
+.study-write.lock/
+.study-write.lock.*
+mistakes.json
+mistakes.md
+courses/
+papers/*.pdf
+
+# Dependencies, logs, and OS/temp artifacts
+node_modules/
+*.tmp
+*.log
+.DS_Store
+Thumbs.db
