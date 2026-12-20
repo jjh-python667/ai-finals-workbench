@@ -54,6 +54,8 @@ export async function api(path, options = {}) {
     method: options.method || 'GET',
     headers: { ...(options.headers || {}) },
   };
+  if (options.keepalive) opts.keepalive = true;
+  if (options.signal) opts.signal = options.signal;
   if (options.body !== undefined) {
     if (typeof options.body === 'string') {
       opts.body = options.body;
@@ -77,7 +79,7 @@ export async function api(path, options = {}) {
   }
   if (!res.ok || data?.ok === false) {
     const msg = data?.error || data?.message || `请求失败 (${res.status})`;
-    throw Object.assign(new Error(msg), { status: res.status });
+    throw Object.assign(new Error(msg), { status: res.status, data, code: data?.code || null });
   }
   return data;
 }
@@ -148,13 +150,40 @@ export function toast(message, type = 'info', options = {}) {
 }
 
 let activeModalClose = null;
+let previousModalFocus = null;
+let previousModalScrollY = 0;
+let modalTrapHandler = null;
+
+function getFocusableElements(root) {
+  if (!root) return [];
+  return Array.from(
+    root.querySelectorAll(
+      'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+}
 
 export function closeModal() {
   const root = document.getElementById('modal-root');
   if (!root) return;
+  if (modalTrapHandler) {
+    root.removeEventListener('keydown', modalTrapHandler);
+    modalTrapHandler = null;
+  }
   root.classList.add('hidden');
   root.setAttribute('aria-hidden', 'true');
   root.innerHTML = '';
+  const restoreEl = previousModalFocus;
+  const restoreY = previousModalScrollY;
+  previousModalFocus = null;
+  if (restoreEl && typeof restoreEl.focus === 'function' && document.contains(restoreEl)) {
+    try {
+      restoreEl.focus({ preventScroll: true });
+    } catch (_) {}
+  }
+  if (Number.isFinite(restoreY)) {
+    window.scrollTo({ top: restoreY, behavior: 'instant' });
+  }
   if (typeof activeModalClose === 'function') {
     const cb = activeModalClose;
     activeModalClose = null;
@@ -165,9 +194,17 @@ export function closeModal() {
 export function openModal({ title, bodyHtml, footerHtml = '', wide = false, onMount, onClose }) {
   const root = document.getElementById('modal-root');
   if (!root) return;
+  if (root.classList.contains('hidden')) {
+    previousModalFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    previousModalScrollY = window.scrollY;
+  }
+  if (modalTrapHandler) {
+    root.removeEventListener('keydown', modalTrapHandler);
+    modalTrapHandler = null;
+  }
   activeModalClose = onClose || null;
   root.innerHTML = `
-    <div class="modal-card ${wide ? 'modal-wide' : ''}" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
+    <div class="modal-card ${wide ? 'modal-wide' : ''}" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}" tabindex="-1">
       <div class="modal-head">
         <h3 class="modal-title">${escapeHtml(title)}</h3>
         <button type="button" class="modal-close" data-modal-close aria-label="关闭">×</button>
@@ -179,6 +216,29 @@ export function openModal({ title, bodyHtml, footerHtml = '', wide = false, onMo
   root.classList.remove('hidden');
   root.setAttribute('aria-hidden', 'false');
 
+  const card = root.querySelector('.modal-card');
+  modalTrapHandler = (e) => {
+    if (e.key !== 'Tab') return;
+    const focusables = getFocusableElements(card);
+    if (focusables.length === 0) {
+      e.preventDefault();
+      card?.focus();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    if (e.shiftKey) {
+      if (document.activeElement === first || !card.contains(document.activeElement)) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (document.activeElement === last || !card.contains(document.activeElement)) {
+      e.preventDefault();
+      first.focus();
+    }
+  };
+  root.addEventListener('keydown', modalTrapHandler);
+
   root.querySelectorAll('[data-modal-close]').forEach((btn) => {
     btn.addEventListener('click', () => closeModal());
   });
@@ -186,8 +246,17 @@ export function openModal({ title, bodyHtml, footerHtml = '', wide = false, onMo
     if (e.target === root) closeModal();
   };
   if (typeof onMount === 'function') {
-    onMount(root.querySelector('.modal-card'), closeModal);
+    onMount(card, closeModal);
   }
+  window.requestAnimationFrame(() => {
+    if (!root.classList.contains('hidden') && card && !card.contains(document.activeElement)) {
+      const focusables = getFocusableElements(card);
+      const target = focusables.find((el) => !el.hasAttribute('data-modal-close')) || focusables[0] || card;
+      try {
+        target.focus({ preventScroll: true });
+      } catch (_) {}
+    }
+  });
 }
 
 // ==========================================================================
@@ -234,6 +303,11 @@ export function getSummaryNormalized() {
     todayFocusMin: Number(s.todayFocusMinutes ?? s.todayFocusMin ?? s.todayMinutes ?? 0),
     todayReviews: Number(s.todayReviews ?? s.reviewedToday ?? 0),
     undoAvailable: Boolean(s.undoAvailable),
+    undoToken: s.undoToken || s.undoTarget?.undoToken || null,
+    undoTarget: s.undoTarget || s.undoPreview || null,
+    activeExamDraft: store.bootstrap?.activeExamDraft || s.activeExamDraft || null,
+    syncConflictCount: Number(s.syncConflictCount ?? (Array.isArray(store.bootstrap?.syncConflicts) ? store.bootstrap.syncConflicts.length : 0)),
+    pendingCourseConfirmations: Number(s.pendingCourseConfirmations ?? 0),
     courseCount: courses.length,
   };
 }
@@ -304,10 +378,23 @@ class PomodoroController {
     this.running = false;
     this.startedAt = null;
     this.courseId = '';
+    this.deckId = '';
+    this.taskId = '';
+    this.targetCount = 0;
+    this.studyMode = '';
+    this.sessionId = '';
     this.label = '';
+    this.outcomes = { independentCorrect: 0, hintedCorrect: 0, stillWrong: 0 };
+    this.reviewOutcomes = {};
+    this.taskFilter = '';
+    this.pendingFailedCommit = null;
     this.soundEnabled = true;
     this.intervalId = null;
     this.restoreFromSession();
+  }
+
+  newSessionId() {
+    return `sess_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
   }
 
   getPresetMinutes(mode) {
@@ -327,8 +414,21 @@ class PomodoroController {
         this.mode = saved.mode || 'focus';
         this.totalSec = Number(saved.totalSec) || 25 * 60;
         this.courseId = saved.courseId || '';
+        this.deckId = saved.deckId || '';
+        this.taskId = saved.taskId || '';
+        this.targetCount = Number(saved.targetCount || 0);
+        this.studyMode = saved.studyMode || '';
+        this.sessionId = saved.sessionId || '';
         this.label = saved.label || '';
         this.startedAt = saved.startedAt || null;
+        this.outcomes = {
+          independentCorrect: Number(saved.outcomes?.independentCorrect || 0),
+          hintedCorrect: Number(saved.outcomes?.hintedCorrect || 0),
+          stillWrong: Number(saved.outcomes?.stillWrong || 0),
+        };
+        this.reviewOutcomes = saved.reviewOutcomes || {};
+        this.taskFilter = saved.taskFilter || '';
+        this.pendingFailedCommit = saved.pendingFailedCommit || null;
         if (saved.running && saved.targetEndMs) {
           const left = Math.max(0, Math.ceil((saved.targetEndMs - Date.now()) / 1000));
           this.remainingSec = left;
@@ -353,11 +453,41 @@ class PomodoroController {
           running: this.running,
           startedAt: this.startedAt,
           courseId: this.courseId,
+          deckId: this.deckId,
+          taskId: this.taskId,
+          targetCount: this.targetCount,
+          studyMode: this.studyMode,
+          sessionId: this.sessionId,
           label: this.label,
+          outcomes: this.outcomes,
+          reviewOutcomes: this.reviewOutcomes,
+          taskFilter: this.taskFilter,
+          pendingFailedCommit: this.pendingFailedCommit,
           targetEndMs: this.running ? this.targetEndMs : null,
         })
       );
     } catch (_) {}
+  }
+
+  recordPracticeOutcome({ courseId, deckId, mode, filter, token, independent, passed }) {
+    if (!this.running || this.isBreak()) return;
+    if (this.courseId && courseId !== this.courseId) return;
+    if (this.deckId && deckId !== this.deckId) return;
+    if (this.taskId && this.studyMode && mode !== this.studyMode) return;
+    if (this.taskFilter && filter !== this.taskFilter) return;
+    if (token && this.reviewOutcomes[token]) return;
+    const key = !passed ? 'stillWrong' : independent ? 'independentCorrect' : 'hintedCorrect';
+    this.outcomes[key]++;
+    if (token) this.reviewOutcomes[token] = key;
+    this.saveToSession();
+  }
+
+  undoPracticeOutcome(token) {
+    const key = this.reviewOutcomes[token];
+    if (!key) return;
+    this.outcomes[key] = Math.max(0, this.outcomes[key] - 1);
+    delete this.reviewOutcomes[token];
+    this.saveToSession();
   }
 
   syncWithSettings() {
@@ -385,7 +515,7 @@ class PomodoroController {
           )
           .join('');
     }
-    if (!this.running && this.remainingSec === this.totalSec) {
+    if (!this.running && !this.startedAt && this.remainingSec === this.totalSec) {
       const mins = this.getPresetMinutes(this.mode);
       this.totalSec = mins * 60;
       this.remainingSec = this.totalSec;
@@ -393,15 +523,36 @@ class PomodoroController {
     this.renderUi();
   }
 
+  startBlock(task = {}) {
+    if (this.running || this.startedAt) {
+      toast('有计时正在进行或已暂停，请先结算或重置。', 'warning');
+      return false;
+    }
+    this.mode = 'focus';
+    this.courseId = task.courseId || '';
+    this.deckId = task.scope?.deckId || task.deckId || '';
+    this.taskId = task.taskId || task.id || '';
+    this.targetCount = Number(task.itemCount || task.targetCount || 0);
+    this.studyMode = task.scope?.mode || task.kind || 'fsrs';
+    this.sessionId = this.newSessionId();
+    this.label = task.label || (task.name ? `${task.name} 冲刺` : '学习块专注');
+    this.outcomes = { independentCorrect: 0, hintedCorrect: 0, stillWrong: 0 };
+    this.reviewOutcomes = {};
+    this.taskFilter = task.scope?.filter || '';
+    const sel = document.getElementById('pomo-course-select');
+    if (sel) sel.value = this.courseId;
+    const inp = document.getElementById('pomo-label-input');
+    if (inp) inp.value = this.label;
+    const mins = Math.max(1, Math.min(180, Number(task.minutes) || 15));
+    this.totalSec = this.remainingSec = mins * 60;
+    this.start();
+    return true;
+  }
+
   setMode(mode) {
     this.pause();
     this.mode = mode;
-    const mins = this.getPresetMinutes(mode);
-    this.totalSec = mins * 60;
-    this.remainingSec = this.totalSec;
-    this.startedAt = null;
-    this.saveToSession();
-    this.renderUi();
+    this.reset();
   }
 
   start(silent = false) {
@@ -411,6 +562,9 @@ class PomodoroController {
     }
     if (!this.startedAt) {
       this.startedAt = new Date().toISOString();
+    }
+    if (!this.sessionId) {
+      this.sessionId = this.newSessionId();
     }
     if (!silent || !this.targetEndMs) this.targetEndMs = Date.now() + this.remainingSec * 1000;
     this.running = true;
@@ -444,6 +598,14 @@ class PomodoroController {
     this.totalSec = this.getPresetMinutes(this.mode) * 60;
     this.remainingSec = this.totalSec;
     this.startedAt = null;
+    this.sessionId = '';
+    this.taskId = '';
+    this.deckId = '';
+    this.targetCount = 0;
+    this.outcomes = { independentCorrect: 0, hintedCorrect: 0, stillWrong: 0 };
+    this.reviewOutcomes = {};
+    this.taskFilter = '';
+    this.studyMode = '';
     this.saveToSession();
     this.renderUi();
   }
@@ -461,15 +623,88 @@ class PomodoroController {
     }
   }
 
+  buildCommitPayload(minutes, elapsedSec, completed, endedAt) {
+    const practiced =
+      this.outcomes.independentCorrect + this.outcomes.hintedCorrect + this.outcomes.stillWrong;
+    const unpracticed = Math.max(0, this.targetCount - practiced);
+    const startedAt = this.startedAt || new Date(Date.now() - minutes * 60000).toISOString();
+    const course = getCourseById(this.courseId);
+    const label = this.label.trim() || (course ? `${course.name} 冲刺专注` : 'AI 期末番茄专注');
+    return {
+      sessionId: this.sessionId || this.newSessionId(),
+      taskId: this.taskId || undefined,
+      type: 'pomodoro',
+      courseId: this.courseId || null,
+      deckId: this.deckId || undefined,
+      targetCount: this.targetCount || undefined,
+      mode: this.studyMode || undefined,
+      label,
+      minutes,
+      elapsedSec,
+      completed: Boolean(completed),
+      startedAt,
+      endedAt,
+      outcomeSummary: {
+        independentCorrect: this.outcomes.independentCorrect,
+        hintedCorrect: this.outcomes.hintedCorrect,
+        stillWrong: this.outcomes.stillWrong,
+        unpracticed,
+      },
+    };
+  }
+
+  openSessionSummaryModal(payload, res) {
+    const out = res?.summary || payload.outcomeSummary || {};
+    const indep = Number(out.independentCorrect ?? 0);
+    const hinted = Number(out.hintedCorrect ?? 0);
+    const wrong = Number(out.stillWrong ?? 0);
+    const unpracticed = Number(out.unpracticed ?? 0);
+    const nextAction = res?.nextAction || null;
+    openModal({
+      title: `🎯 本轮专注结算 · ${payload.minutes} 分钟`,
+      bodyHtml: `
+        <p class="section-sub" style="margin:0;">${escapeHtml(payload.label)} · 专注时长已按会话 ID 幂等计入（挂机或仅计时不会自动标章节掌握）。</p>
+        <div class="grid-4" style="margin-top:4px;">
+          <div class="kpi-card kpi-success" style="padding:10px 12px;"><span class="kpi-label">独立做对</span><span class="kpi-value mono-num" style="font-size:20px;">${indep}</span></div>
+          <div class="kpi-card kpi-accent" style="padding:10px 12px;"><span class="kpi-label">提示后做对</span><span class="kpi-value mono-num" style="font-size:20px;">${hinted}</span></div>
+          <div class="kpi-card kpi-danger" style="padding:10px 12px;"><span class="kpi-label">仍不会</span><span class="kpi-value mono-num" style="font-size:20px;">${wrong}</span></div>
+          <div class="kpi-card" style="padding:10px 12px;"><span class="kpi-label">未练（留待后续）</span><span class="kpi-value mono-num" style="font-size:20px;">${unpracticed}</span></div>
+        </div>
+      `,
+      footerHtml: `
+        <button type="button" class="btn btn-ghost" data-modal-close>稍后再说</button>
+        <button type="button" class="btn btn-primary" id="btn-pomo-next-step">${escapeHtml(nextAction?.label || (wrong > 0 ? '去错题本订正' : '返回今日计划'))}</button>
+      `,
+      onMount(modalEl, close) {
+        modalEl.querySelector('#btn-pomo-next-step')?.addEventListener('click', () => {
+          close();
+          if (nextAction?.route) {
+            navigate(nextAction.route, nextAction.params || {});
+          } else if (wrong > 0) {
+            navigate('mistakes', payload.courseId ? { courseId: payload.courseId, maxMastery: '2' } : { maxMastery: '2' });
+          } else {
+            navigate('dashboard');
+          }
+        });
+      },
+    });
+  }
+
   async handleComplete() {
     this.pause();
     if (this.soundEnabled && navigator.userActivation?.hasBeenActive) playGentleChime();
     const isBreak = this.isBreak();
     const minutes = Math.max(1, Math.round(this.totalSec / 60));
     if (!isBreak) {
-      const pending = this.recordSession(minutes, true, new Date(this.targetEndMs).toISOString());
-      this.reset();
-      if (await pending) toast(`🎉 完成 ${minutes} 分钟深度专注！已自动计入今日统计与热力图`, 'success', { durationMs: 4500 });
+      const payload = this.buildCommitPayload(minutes, this.totalSec, true, new Date(this.targetEndMs || Date.now()).toISOString());
+      const res = await this.commitSessionPayload(payload);
+      if (res) {
+        this.reset();
+        toast(`🎉 完成 ${minutes} 分钟深度专注！已自动计入今日统计与热力图`, 'success', { durationMs: 4500 });
+        if (payload.taskId || payload.targetCount) {
+          this.openSessionSummaryModal(payload, res);
+        }
+      }
       return;
     } else {
       toast('☕ 休息结束，准备开始下一轮冲刺！', 'info', { durationMs: 3600 });
@@ -482,7 +717,7 @@ class PomodoroController {
 
   async finishAndLogNow() {
     this.pause();
-    const elapsedSec = this.totalSec - this.remainingSec;
+    const elapsedSec = Math.max(0, this.totalSec - this.remainingSec);
     const elapsedMin = Math.max(1, Math.round(elapsedSec / 60));
     if (this.isBreak()) {
       this.reset();
@@ -490,35 +725,50 @@ class PomodoroController {
       return;
     }
     if (elapsedSec < 30) return toast('专注满 30 秒后可结算', 'info');
-    const pending = this.recordSession(elapsedMin, true);
-    this.reset();
-    if (await pending) toast(`✅ 已记录 ${elapsedMin} 分钟专注时长`, 'success');
+    const payload = this.buildCommitPayload(elapsedMin, elapsedSec, true, new Date().toISOString());
+    const res = await this.commitSessionPayload(payload);
+    if (res) {
+      this.reset();
+      toast(`✅ 已记录 ${elapsedMin} 分钟专注时长`, 'success');
+      if (payload.taskId || payload.targetCount) {
+        this.openSessionSummaryModal(payload, res);
+      }
+    }
   }
 
-  async recordSession(minutes, completed, endedAt = new Date().toISOString()) {
+  async retryPendingCommit() {
+    if (!this.pendingFailedCommit) return;
+    const payload = this.pendingFailedCommit;
+    const res = await this.commitSessionPayload(payload);
+    if (res) {
+      this.pendingFailedCommit = null;
+      this.reset();
+      toast(`✅ 专注记录重试成功（${payload.minutes} 分钟，未重复计次）`, 'success');
+    }
+  }
+
+  async commitSessionPayload(payload) {
     try {
-      const startedAt = this.startedAt || new Date(Date.now() - minutes * 60000).toISOString();
-      const course = getCourseById(this.courseId);
-      const label = this.label.trim() || (course ? `${course.name} 冲刺专注` : 'AI 期末番茄专注');
-      await api('/api/sessions', {
+      const res = await api('/api/sessions', {
         method: 'POST',
-        body: {
-          type: 'pomodoro',
-          courseId: this.courseId || null,
-          label,
-          minutes,
-          completed: Boolean(completed),
-          startedAt,
-          endedAt,
-        },
+        body: payload,
       });
+      this.pendingFailedCommit = null;
+      this.saveToSession();
       await refreshBootstrap({ silent: true });
       if (store.route === 'dashboard') {
         renderCurrentRoute();
       }
-      return true;
+      return res;
     } catch (err) {
-      toast(`专注记录保存失败：${err.message}`, 'error');
+      this.pendingFailedCommit = payload;
+      this.saveToSession();
+      toast(`专注记录保存失败（会话已保留，重试不重复统计）：${err.message}`, 'error', {
+        durationMs: 7000,
+        actionLabel: '重试保存',
+        onAction: () => this.retryPendingCommit(),
+      });
+      return null;
     }
   }
 
@@ -605,6 +855,11 @@ function bindPomodoroEvents() {
   });
 
   courseSel?.addEventListener('change', () => {
+    if (pomodoro.startedAt) {
+      courseSel.value = pomodoro.courseId;
+      toast('请先结算或重置当前专注，再切换计时课程。', 'info');
+      return;
+    }
     pomodoro.courseId = courseSel.value;
     pomodoro.saveToSession();
   });
@@ -783,20 +1038,58 @@ function openSettingsModal() {
       modalEl.querySelector('#input-backup-import')?.addEventListener('change', async (e) => {
         const file = e.target.files?.[0];
         if (!file) return;
-        if (!window.confirm(`确定从「${file.name}」恢复数据？这将覆盖当前 FSRS 进度与错题本。`)) {
-          e.target.value = '';
-          return;
-        }
         try {
           const text = await file.text();
           const parsed = JSON.parse(text);
-          await api('/api/backup/import', { method: 'POST', body: parsed });
-          await refreshBootstrap({ silent: true });
-          toast('备份恢复成功！已刷新全部视图', 'success');
-          close();
-          renderCurrentRoute();
+          let preview = null;
+          try {
+            preview = await api('/api/backup/preview', { method: 'POST', body: parsed });
+          } catch (_) {
+            preview = null;
+          }
+          const d = preview?.diff || {};
+          const warnings = Array.isArray(preview?.warnings) ? preview.warnings : [];
+          openModal({
+            title: `📦 备份恢复前差异预览 · ${file.name}`,
+            bodyHtml: `
+              <p class="section-sub" style="margin:0;">恢复将按备份快照替换本地状态（当前数据不会上传外网，原有损坏文件只读保留）。请确认以下差异：</p>
+              <div class="grid-2">
+                <div class="grade-box">
+                  <div class="grade-box-label">闪卡变更</div>
+                  <div class="mono-num">新增 ${d.cards?.added ?? '?'} · 更新 ${d.cards?.updated ?? '?'} · 移除 ${d.cards?.removed ?? '?'} · 不变 ${d.cards?.unchanged ?? '?'}</div>
+                </div>
+                <div class="grade-box">
+                  <div class="grade-box-label">牌组 / 课程 / 错题</div>
+                  <div class="mono-num">牌组 +${d.decks?.added ?? 0}/-${d.decks?.removed ?? 0} · 课程 ${d.courses?.before ?? '?'}→${d.courses?.after ?? '?'} · 错题 ${d.mistakes?.before ?? '?'}→${d.mistakes?.after ?? '?'}</div>
+                </div>
+              </div>
+              ${warnings.length > 0 ? `<div class="status-banner status-banner-warn"><div>${warnings.map((w) => `<div>⚠️ ${escapeHtml(w)}</div>`).join('')}</div></div>` : ''}
+            `,
+            footerHtml: `
+              <button type="button" class="btn btn-ghost" data-modal-close>取消恢复</button>
+              <button type="button" class="btn btn-danger" id="btn-confirm-backup-restore">确认覆盖并恢复</button>
+            `,
+            onMount(prevEl, closePrev) {
+              prevEl.querySelector('#btn-confirm-backup-restore')?.addEventListener('click', async () => {
+                const btn = prevEl.querySelector('#btn-confirm-backup-restore');
+                btn.disabled = true;
+                try {
+                  await api('/api/backup/import', { method: 'POST', body: parsed });
+                  await refreshBootstrap({ silent: true });
+                  toast('备份恢复成功！已刷新全部视图', 'success');
+                  closePrev();
+                  renderCurrentRoute();
+                } catch (err) {
+                  toast(`备份导入失败：${err.message}`, 'error');
+                  btn.disabled = false;
+                }
+              });
+            },
+          });
         } catch (err) {
-          toast(`备份导入失败：${err.message}`, 'error');
+          toast(`备份解析失败：${err.message}`, 'error');
+        } finally {
+          e.target.value = '';
         }
       });
 
@@ -903,6 +1196,18 @@ export function navigate(route, params = {}) {
   }
 }
 
+const routeScrollMap = new Map();
+const routeUiStateMap = new Map();
+
+export function saveRouteUiState(route, patch) {
+  const prev = routeUiStateMap.get(route) || {};
+  routeUiStateMap.set(route, { ...prev, ...patch });
+}
+
+export function getRouteUiState(route) {
+  return routeUiStateMap.get(route) || {};
+}
+
 export function buildContext() {
   return {
     api,
@@ -917,6 +1222,12 @@ export function buildContext() {
     getCoursesArray,
     getCourseById,
     getSummaryNormalized,
+    openSyncConflictsModal,
+    saveRouteUiState,
+    getRouteUiState,
+    startStudyBlock: task => pomodoro.startBlock(task),
+    recordPracticeOutcome: info => pomodoro.recordPracticeOutcome(info),
+    undoPracticeOutcome: token => pomodoro.undoPracticeOutcome(token),
     setKeyHandler(fn) {
       store.keyHandler = typeof fn === 'function' ? fn : null;
     },
@@ -924,6 +1235,10 @@ export function buildContext() {
 }
 
 export async function renderCurrentRoute() {
+  const prevRoute = store.route;
+  if (prevRoute) {
+    routeScrollMap.set(prevRoute, window.scrollY);
+  }
   const { route, params } = parseHash();
   store.route = route;
   store.routeParams = params;
@@ -950,6 +1265,10 @@ export async function renderCurrentRoute() {
     if (typeof cleanup === 'function') {
       if (!main.isConnected) return cleanup();
       store.cleanupView = cleanup;
+    }
+    const savedY = routeScrollMap.get(route);
+    if (typeof savedY === 'number' && savedY > 0 && Object.keys(params).length === 0) {
+      window.requestAnimationFrame(() => window.scrollTo({ top: savedY, behavior: 'instant' }));
     }
   } catch (err) {
     main.innerHTML = `
@@ -1004,8 +1323,21 @@ function bindTopbarActions() {
     try {
       const res = await api('/api/sync', { method: 'POST' });
       await refreshBootstrap({ silent: true });
-      const added = res.addedCards ?? res.syncedCards ?? '';
-      toast(added !== '' ? `本地文件同步完成（变更/识别 ${added} 张卡片）` : '本地 flashcards 与错题本已同步', 'success');
+      const conflicts = Array.isArray(res?.conflicts) ? res.conflicts : [];
+      const added = res?.addedCards ?? res?.syncedCards ?? 0;
+      const updatedMeta = res?.updatedMetadata ?? res?.metadataUpdated ?? res?.updatedCards ?? 0;
+      if (conflicts.length > 0) {
+        toast(`同步完成，发现 ${conflicts.length} 条内容冲突需要复核`, 'warning', {
+          durationMs: 6500,
+          actionLabel: '查看冲突',
+          onAction: () => openSyncConflictsModal(conflicts),
+        });
+      } else {
+        const parts = [];
+        if (added) parts.push(`新增 ${added} 张`);
+        if (updatedMeta) parts.push(`更新元数据 ${updatedMeta} 张`);
+        toast(parts.length ? `本地文件同步完成（${parts.join(' · ')}）` : '本地 flashcards 与错题本已同步', 'success');
+      }
       renderCurrentRoute();
     } catch (err) {
       toast(`同步失败：${err.message}`, 'error');
@@ -1026,6 +1358,85 @@ function bindTopbarActions() {
   document.getElementById('btn-settings')?.addEventListener('click', openSettingsModal);
 }
 
+function openSyncConflictsModal(conflicts = []) {
+  const rows = conflicts.map((c, idx) => {
+    const cardId = c.cardId || c.id || `conflict_${idx + 1}`;
+    const fields = Array.isArray(c.fields) ? c.fields : Object.keys(c.diff || {});
+    const localObj = c.local || c.existing || {};
+    const incomingObj = c.incoming || c.disk || c.file || {};
+    const fieldRows = (fields.length ? fields : ['front', 'back', 'courseId', 'sourceRef']).map((f) => {
+      const lv = c.diff?.[f]?.local ?? localObj[f];
+      const iv = c.diff?.[f]?.incoming ?? incomingObj[f];
+      if (lv === iv) return '';
+      return `
+        <div class="conflict-diff-row">
+          <strong class="mono-num">${escapeHtml(f)}</strong>
+          <div class="conflict-diff-grid">
+            <div class="grade-box"><div class="grade-box-label">本地保留（含 FSRS 进度）</div><div>${escapeHtml(lv == null || lv === '' ? '（空）' : String(lv))}</div></div>
+            <div class="grade-box"><div class="grade-box-label">磁盘 .deck.json 新内容</div><div>${escapeHtml(iv == null || iv === '' ? '（空）' : String(iv))}</div></div>
+          </div>
+        </div>
+      `;
+    }).filter(Boolean).join('');
+    return `
+      <article class="panel panel-tight" data-conflict-card="${escapeHtml(cardId)}" style="display:flex;flex-direction:column;gap:8px;">
+        <div class="section-head">
+          <strong>卡片 <code class="mono-num">${escapeHtml(cardId)}</code> · ${escapeHtml(c.deckId || '')}</strong>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-secondary btn-xs" data-resolve-conflict="${escapeHtml(cardId)}" data-choice="keep_local">保留本地</button>
+            <button type="button" class="btn btn-primary btn-xs" data-resolve-conflict="${escapeHtml(cardId)}" data-choice="use_incoming">采用磁盘版本</button>
+          </div>
+        </div>
+        ${c.reason ? `<p class="section-sub" style="margin:0;">${escapeHtml(c.reason)}</p>` : ''}
+        ${fieldRows || `<p class="section-sub" style="margin:0;">检测到内容差异，已自动保留本地覆盖与复习记录。</p>`}
+      </article>
+    `;
+  }).join('');
+
+  openModal({
+    title: `⚠️ 同步内容冲突复核（共 ${conflicts.length} 条）`,
+    wide: true,
+    bodyHtml: `
+      <p class="section-sub" style="margin:0;">系统已自动保留你的稳定卡号、FSRS 复习进度、个人笔记与本地覆盖。你可以逐条选择保留本地或采用磁盘版本。</p>
+      <div id="sync-conflicts-list" style="display:flex;flex-direction:column;gap:12px;">${rows}</div>
+    `,
+    footerHtml: `<button type="button" class="btn btn-primary" data-modal-close>完成</button>`,
+    onMount(modalEl, close) {
+      modalEl.querySelectorAll('[data-resolve-conflict]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const cid = btn.dataset.resolveConflict;
+          const choice = btn.dataset.choice;
+          btn.disabled = true;
+          try {
+            await api(`/api/sync/conflicts/${encodeURIComponent(cid)}/resolve`, {
+              method: 'POST',
+              body: { choice },
+            });
+            modalEl.querySelector(`[data-conflict-card="${CSS.escape(cid)}"]`)?.remove();
+            toast(choice === 'use_incoming' ? '已采用磁盘版本并保留 FSRS 进度' : '已确认保留本地版本', 'success');
+            await refreshBootstrap({ silent: true });
+            if (!modalEl.querySelector('[data-conflict-card]')) {
+              close();
+              renderCurrentRoute();
+            }
+          } catch (err) {
+            toast(`处理冲突失败：${err.message}`, 'error');
+            btn.disabled = false;
+          }
+        });
+      });
+    },
+  });
+}
+
+function isEditableElement(el) {
+  if (!el || typeof el !== 'object') return false;
+  if (el.isContentEditable) return true;
+  const tag = (el.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+  return Boolean(el.closest?.('input, textarea, select, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]'));
+}
+
 function bindGlobalShortcuts() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -1044,9 +1455,8 @@ function bindGlobalShortcuts() {
     const modalRoot = document.getElementById('modal-root');
     if (modalRoot && !modalRoot.classList.contains('hidden')) return;
 
-    const tag = (e.target?.tagName || '').toLowerCase();
-    const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable;
-    if (isTyping || e.defaultPrevented || e.isComposing || e.repeat) return;
+    const isTyping = isEditableElement(e.target) || isEditableElement(document.activeElement);
+    if (isTyping || e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat) return;
     if (document.querySelector('#pomo-popover:not(.hidden)')) return;
     if ((e.key === ' ' || e.key === 'Enter') && e.target?.closest?.('button, a, [role="button"]')) return;
 

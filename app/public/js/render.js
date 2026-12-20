@@ -82,7 +82,7 @@ export function renderRichContent(source, options = {}) {
   const makeClozeToken = ({ answer, hint, raw }) => {
     const idx = clozeTokens.length;
     if (clozeMode === 'exam') {
-      clozeTokens.push('<span class="cloze-mask">[ …… ]</span>');
+      clozeTokens.push('<span class="cloze-mask" aria-label="待作答空白">[ …… ]</span>');
       return `\u0000CLOZE${idx}\u0000`;
     }
     if (clozeMode === 'raw') {
@@ -275,7 +275,48 @@ const KATEX_DELIMITERS = [
 
 /**
  * Trigger offline KaTeX auto-render on a DOM container, with graceful retry if defer scripts are still loading.
+ * Also wraps ultra-wide formulas for internal horizontal scroll and adds copyable raw-TeX fallback on KaTeX parse errors.
  */
+function enhanceRenderedMath(container) {
+  if (!container) return;
+  // Ensure display & inline math never break narrow viewports: wrap or mark scrollable containers
+  container.querySelectorAll('.katex-display').forEach((el) => {
+    el.setAttribute('tabindex', '0');
+    el.setAttribute('aria-label', '数学公式（可横向滚动）');
+  });
+
+  // Convert any .katex-error into an accessible fallback card with copyable raw TeX & optional repair callback
+  container.querySelectorAll('.katex-error').forEach((errEl) => {
+    if (errEl.dataset.fallbackWired === '1') return;
+    const rawTex = (errEl.textContent || '').trim();
+    const errMsg = errEl.getAttribute('title') || '公式语法解析失败';
+    const box = document.createElement('span');
+    box.className = 'katex-fallback-box';
+    box.dataset.rawTex = rawTex;
+    box.innerHTML =
+      `<span class="katex-fallback-head">公式渲染异常（${escapeHtml(errMsg.slice(0, 60))}）</span>` +
+      `<code class="katex-fallback-raw">${escapeHtml(rawTex)}</code>` +
+      `<span class="katex-fallback-actions">` +
+      `<button type="button" class="btn btn-ghost btn-xs" data-copy-tex>复制原式</button>` +
+      `<button type="button" class="btn btn-subtle btn-xs" data-repair-tex>修复入口</button>` +
+      `</span>`;
+    box.querySelector('[data-copy-tex]')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard.writeText(rawTex).catch(() => {});
+      }
+      const btn = e.currentTarget;
+      btn.textContent = '已复制';
+      window.setTimeout(() => { btn.textContent = '复制原式'; }, 1400);
+    });
+    box.querySelector('[data-repair-tex]')?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      container.dispatchEvent(new CustomEvent('study:repair-tex', { bubbles: true, detail: { rawTex, error: errMsg } }));
+    });
+    errEl.replaceWith(box);
+  });
+}
+
 export function renderMath(container, retries = 18) {
   if (!container) return;
   if (typeof window.renderMathInElement === 'function') {
@@ -286,6 +327,7 @@ export function renderMath(container, retries = 18) {
         strict: 'ignore',
         ignoredTags: ['script', 'noscript', 'style', 'textarea', 'pre', 'code'],
       });
+      enhanceRenderedMath(container);
     } catch (_) {
       // Fallback gracefully to raw LaTeX text
     }
@@ -680,6 +722,23 @@ export function formatIntervalLabel(previewItem) {
   if (mins >= 60) return `${Math.round(mins / 60)} 小时`;
   if (mins > 0) return `${Math.round(mins)} 分钟`;
   return '< 1 分钟';
+}
+
+export function formatNextDueDate(previewItem) {
+  if (!previewItem || typeof previewItem !== 'object') return '';
+  const iso = previewItem.nextDueIso || previewItem.due || previewItem.nextDate;
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 10);
+  const today = new Date();
+  const sameDay =
+    d.getFullYear() === today.getFullYear() &&
+    d.getMonth() === today.getMonth() &&
+    d.getDate() === today.getDate();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mi = String(d.getMinutes()).padStart(2, '0');
+  if (sameDay) return `今日 ${hh}:${mi}`;
+  return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
 export function formatCardState(state) {

@@ -10,7 +10,9 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { calculateRequiredExamScore } from "./lib/finals.mjs";
 import { extractLectureMaterial } from "./lib/parsers.mjs";
+import { generateDerivationVariant } from "./lib/practice-templates.mjs";
 import { StudyStore, safeResolveInside } from "./lib/store.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -54,8 +56,8 @@ const MIME_TYPES = {
   ".ipynb": "application/json; charset=utf-8",
 };
 
-const OPEN_FOLDER_WHITELIST = new Set(["", ".", "study", "flashcards", "papers", "visuals", "courses"]);
-const LIBRARY_READ_WHITELIST = new Set(["courses", "papers", "visuals", "flashcards", "docs", "mistakes.md"]);
+const OPEN_FOLDER_WHITELIST = new Set(["", ".", "study", "flashcards", "papers", "visuals", "courses", "materials"]);
+const LIBRARY_READ_WHITELIST = new Set(["courses", "papers", "visuals", "materials", "flashcards", "docs", "mistakes.md"]);
 
 let cachedHasPythonPy = null;
 function detectPythonPy() {
@@ -89,8 +91,10 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
   res.end(body);
 }
 
-function sendError(res, statusCode, message) {
-  sendJson(res, statusCode, { ok: false, error: String(message || "Internal server error") });
+function sendError(res, statusCode, message, extra = null) {
+  const payload = { ok: false, error: String(message || "Internal server error") };
+  if (extra && typeof extra === "object") Object.assign(payload, extra);
+  sendJson(res, statusCode, payload);
 }
 
 function serveFile(res, absPath, { csp = false, downloadName = null, cacheControl = "no-cache" } = {}) {
@@ -271,7 +275,7 @@ export function createStudyServer({
       const url = new URL(rawUrl, `http://${req.headers.host}`);
       const pathname = url.pathname;
       const query = url.searchParams;
-      if (["/api/bootstrap", "/api/study/queue", "/api/decks", "/api/cards", "/api/exam/generate"].includes(pathname)) {
+      if (["/api/bootstrap", "/api/study/queue", "/api/decks", "/api/cards", "/api/exam/generate", "/api/exam/draft", "/api/exam/attempts/active", "/api/sync/conflicts"].includes(pathname)) {
         store.refreshIfChanged();
       }
 
@@ -336,7 +340,26 @@ export function createStudyServer({
       }
 
       if (method === "GET" && pathname === "/api/bootstrap") {
-        return sendJson(res, 200, { ok: true, ...store.getBootstrap() });
+        const planOptions = {
+          todayBudgetMin: query.get("todayBudgetMin") ?? undefined,
+          pinnedCourseId: query.get("pinnedCourseId") || undefined,
+          deferredCourseIds: query.get("deferredCourseIds") || undefined,
+          minutesPerCard: query.get("minutesPerCard") ? Number(query.get("minutesPerCard")) : undefined,
+          minutesPerMistake: query.get("minutesPerMistake") ? Number(query.get("minutesPerMistake")) : undefined,
+        };
+        return sendJson(res, 200, { ok: true, ...store.getBootstrap(new Date(), planOptions) });
+      }
+
+      if (method === "GET" && pathname === "/api/finals/plan") {
+        const now = new Date();
+        const finals = store.getFinalsPlan({
+          todayBudgetMin: query.get("todayBudgetMin") ?? undefined,
+          pinnedCourseId: query.get("pinnedCourseId") || undefined,
+          deferredCourseIds: query.get("deferredCourseIds") || undefined,
+          minutesPerCard: query.get("minutesPerCard") ? Number(query.get("minutesPerCard")) : undefined,
+          minutesPerMistake: query.get("minutesPerMistake") ? Number(query.get("minutesPerMistake")) : undefined,
+        }, now);
+        return sendJson(res, 200, { ok: true, finals, serverNow: now.toISOString() });
       }
 
       if (method === "PATCH" && pathname === "/api/settings") {
@@ -347,6 +370,19 @@ export function createStudyServer({
 
       if (method === "POST" && pathname === "/api/sync") {
         const result = store.syncFlashcards({ saveIfChanged: true });
+        return sendJson(res, 200, result);
+      }
+
+      if (method === "GET" && pathname === "/api/sync/conflicts") {
+        const conflicts = store.listSyncConflicts();
+        return sendJson(res, 200, { ok: true, count: conflicts.length, conflicts });
+      }
+
+      const syncConflictResolveMatch = pathname.match(/^\/api\/sync\/conflicts\/([^/]+)\/resolve$/);
+      if (method === "POST" && syncConflictResolveMatch) {
+        const cardId = decodeSegment(syncConflictResolveMatch[1]);
+        const body = await readJsonBody(req);
+        const result = await store.resolveSyncConflict(cardId, body || {});
         return sendJson(res, 200, result);
       }
 
@@ -406,6 +442,12 @@ export function createStudyServer({
         return res.end(body);
       }
 
+      if (method === "POST" && pathname === "/api/backup/preview") {
+        const body = await readJsonBody(req, 20 * 1024 * 1024);
+        const result = store.previewBackupImport(body);
+        return sendJson(res, 200, result);
+      }
+
       if (method === "POST" && pathname === "/api/backup/import") {
         const body = await readJsonBody(req, 20 * 1024 * 1024);
         const result = await store.importBackup(body);
@@ -453,6 +495,8 @@ export function createStudyServer({
           tag: query.get("tag") || undefined,
           filter: query.get("filter") || "all",
           q: query.get("q") || undefined,
+          offset: query.get("offset") ? Number(query.get("offset")) : 0,
+          limit: query.get("limit") ? Number(query.get("limit")) : 0,
         });
         return sendJson(res, 200, { ok: true, total: cards.length, cards });
       }
@@ -478,8 +522,10 @@ export function createStudyServer({
       }
 
       if (method === "GET" && pathname === "/api/study/queue") {
+        const rescheduleParam = query.get("reschedule");
         const result = store.getStudyQueue({
           mode: query.get("mode") || "fsrs",
+          filter: query.get("filter") || "all",
           deckId: query.get("deckId") || undefined,
           courseId: query.get("courseId") || undefined,
           tag: query.get("tag") || undefined,
@@ -487,9 +533,48 @@ export function createStudyServer({
           cardId: query.get("cardId") || undefined,
           onlyMistakes: parseBoolParam(query.get("onlyMistakes")),
           offset: query.get("offset"),
+          cursor: query.get("cursor") ?? undefined,
           limit: query.get("limit") ? Number(query.get("limit")) : 50,
+          cramSessionId: query.get("cramSessionId") || undefined,
+          reschedule: rescheduleParam !== null ? parseBoolParam(rescheduleParam) : undefined,
+          resetSession: parseBoolParam(query.get("resetSession")),
         });
         return sendJson(res, 200, { ok: true, ...result });
+      }
+
+      if (method === "POST" && pathname === "/api/study/bury-siblings") {
+        const body = await readJsonBody(req);
+        const result = await store.burySiblings(body || {});
+        return sendJson(res, 200, result);
+      }
+
+      if (method === "POST" && pathname === "/api/study/unbury-siblings") {
+        const body = await readJsonBody(req);
+        const result = await store.unburySiblings(body || {});
+        return sendJson(res, 200, result);
+      }
+
+      if (method === "GET" && (pathname === "/api/study/demo-sample" || pathname === "/api/practice/templates" || pathname === "/api/study/derivation-variants")) {
+        return sendJson(res, 200, store.getPracticeTemplates());
+      }
+
+      if (method === "POST" && pathname === "/api/practice/variant") {
+        const body = await readJsonBody(req);
+        const variant = generateDerivationVariant(body || {});
+        return sendJson(res, 200, { ok: true, variant });
+      }
+
+      if (method === "GET" && pathname === "/api/study/cram/active") {
+        const session = store.getActiveCramSession();
+        return sendJson(res, 200, { ok: true, cramSession: session });
+      }
+
+      const cramSessionMatch = pathname.match(/^\/api\/study\/cram\/([^/]+)$/);
+      if (method === "PATCH" && cramSessionMatch) {
+        const sessionId = decodeSegment(cramSessionMatch[1]);
+        const body = await readJsonBody(req);
+        const cramSession = await store.updateCramSession(sessionId, body || {});
+        return sendJson(res, 200, { ok: true, cramSession });
       }
 
       if (method === "POST" && pathname === "/api/study/review") {
@@ -500,18 +585,55 @@ export function createStudyServer({
 
       if (method === "POST" && pathname === "/api/study/undo") {
         const body = await readJsonBody(req);
-        const result = await store.undoLastReview(body?.undoToken || null);
+        const result = await store.undoLastReview(body?.undoToken);
         return sendJson(res, 200, { ok: true, ...result });
       }
 
       // =====================================================================
-      // Mock Exam Endpoints
+      // Mock Exam Endpoints (S01-S04: Versioned Drafts + Idempotent Submit)
       // =====================================================================
 
       if (method === "POST" && pathname === "/api/exam/generate") {
         const body = await readJsonBody(req);
-        const exam = store.generateExam(body);
-        return sendJson(res, 200, { ok: true, exam });
+        const now = new Date();
+        const exam = store.generateExam(body, now);
+        return sendJson(res, 200, { ok: true, exam, draft: exam, serverNow: now.toISOString() });
+      }
+
+      if (method === "GET" && (pathname === "/api/exam/draft" || pathname === "/api/exam/attempts/active")) {
+        const result = store.getActiveExamDraft({ attemptId: query.get("attemptId") || null });
+        return sendJson(res, 200, { ok: true, ...result });
+      }
+
+      if ((method === "PUT" || method === "POST") && pathname === "/api/exam/draft") {
+        const body = await readJsonBody(req);
+        const result = await store.saveExamDraft(body || {});
+        return sendJson(res, 200, result);
+      }
+
+      if (method === "GET" && pathname === "/api/exam/draft/export") {
+        const exported = store.exportExamDraft({ attemptId: query.get("attemptId") || null });
+        const buf = Buffer.from(exported.body, "utf8");
+        res.writeHead(200, {
+          "Content-Type": exported.contentType,
+          "Content-Length": buf.length,
+          "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(exported.filename)}`,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        });
+        return res.end(buf);
+      }
+
+      if (method === "DELETE" && pathname === "/api/exam/draft") {
+        const body = await readJsonBody(req);
+        const result = await store.abandonExamDraft({ attemptId: body?.attemptId || query.get("attemptId") || null, draftVersion: body?.draftVersion });
+        return sendJson(res, 200, result);
+      }
+
+      if (method === "POST" && pathname === "/api/exam/draft/abandon") {
+        const body = await readJsonBody(req);
+        const result = await store.abandonExamDraft({ attemptId: body?.attemptId || null, draftVersion: body?.draftVersion });
+        return sendJson(res, 200, result);
       }
 
       if (method === "POST" && pathname === "/api/exam/submit") {
@@ -530,9 +652,11 @@ export function createStudyServer({
 
       if (method === "GET" && pathname === "/api/mistakes") {
         const result = store.listMistakes({
+          courseId: query.get("courseId") || undefined,
           course: query.get("course") || undefined,
           maxMastery: query.get("maxMastery") ?? undefined,
           q: query.get("q") || undefined,
+          needsConfirmation: query.get("needsConfirmation") ?? undefined,
         });
         return sendJson(res, 200, { ok: true, ...result });
       }
@@ -549,6 +673,29 @@ export function createStudyServer({
         const body = await readJsonBody(req);
         const result = await store.convertMistakeToCard(mistakeId, body || {});
         return sendJson(res, 200, { ok: true, ...result });
+      }
+
+      const mistakeConfirmCourseMatch = pathname.match(/^\/api\/mistakes\/([^/]+)\/confirm-course$/);
+      if (method === "POST" && mistakeConfirmCourseMatch) {
+        const mistakeId = decodeSegment(mistakeConfirmCourseMatch[1]);
+        const body = await readJsonBody(req);
+        const result = await store.confirmMistakeCourse(mistakeId, body || {});
+        return sendJson(res, 200, { ok: true, ...result });
+      }
+
+      const mistakeAttemptsMatch = pathname.match(/^\/api\/mistakes\/([^/]+)\/attempts$/);
+      if (method === "POST" && mistakeAttemptsMatch) {
+        const mistakeId = decodeSegment(mistakeAttemptsMatch[1]);
+        const body = await readJsonBody(req);
+        const result = await store.recordMistakeAttempt(mistakeId, body || {});
+        return sendJson(res, 200, result);
+      }
+
+      const mistakeVariantMatch = pathname.match(/^\/api\/mistakes\/([^/]+)\/variant$/);
+      if ((method === "POST" || method === "GET") && mistakeVariantMatch) {
+        const mistakeId = decodeSegment(mistakeVariantMatch[1]);
+        const result = store.generateMistakeVariant(mistakeId);
+        return sendJson(res, 200, result);
       }
 
       const mistakeIdMatch = pathname.match(/^\/api\/mistakes\/([^/]+)$/);
@@ -579,6 +726,61 @@ export function createStudyServer({
         return sendJson(res, 201, { ok: true, course });
       }
 
+      if (method === "POST" && pathname === "/api/courses/score-calc") {
+        const body = await readJsonBody(req);
+        const result = calculateRequiredExamScore(body || {});
+        return sendJson(res, result.ok ? 200 : 400, result);
+      }
+
+      if (method === "POST" && pathname === "/api/courses/migrate-legacy") {
+        const body = await readJsonBody(req);
+        const result = await store.migrateLegacyCourses(body || {});
+        return sendJson(res, 200, result);
+      }
+
+      if (method === "GET" && pathname === "/api/courses/migration-backup") {
+        const backup = store.getLatestCourseMigrationBackup(query.get("backupId") || null);
+        if (!backup) return sendError(res, 404, "No course migration backup available.");
+        const body = Buffer.from(`${JSON.stringify(backup, null, 2)}\n`, "utf8");
+        res.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Length": body.length,
+          "Content-Disposition": `attachment; filename="course-migration-backup-${backup.id}.json"`,
+          "Cache-Control": "no-store",
+        });
+        return res.end(body);
+      }
+
+      if (method === "POST" && pathname === "/api/courses/migration-rollback") {
+        const body = await readJsonBody(req);
+        const result = await store.rollbackCourseMigration(body || {});
+        return sendJson(res, 200, result);
+      }
+
+      const courseCheatSheetMatch = pathname.match(/^\/api\/courses\/([^/]+)\/cheat-sheet$/);
+      if (method === "GET" && courseCheatSheetMatch) {
+        const courseId = decodeSegment(courseCheatSheetMatch[1]);
+        const sheet = store.buildCourseCheatSheet(courseId, {
+          includePersonalAnswers: parseBoolParam(query.get("includePersonalAnswers")),
+          includeExamRoom: parseBoolParam(query.get("includeExamRoom")),
+        });
+        if (String(query.get("format") || "").toLowerCase() === "html") {
+          const html = store.renderCourseCheatSheetHtml(sheet, { printOnly: query.get("print") === "1" });
+          const buf = Buffer.from(html, "utf8");
+          const fname = `${sheet.course.name || sheet.course.id}-考前最后一页.html`;
+          res.writeHead(200, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Content-Length": buf.length,
+            "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(fname)}`,
+            "Content-Security-Policy": OFFLINE_CSP,
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          });
+          return res.end(buf);
+        }
+        return sendJson(res, 200, sheet);
+      }
+
       const courseIdMatch = pathname.match(/^\/api\/courses\/([^/]+)$/);
       if (courseIdMatch) {
         const courseId = decodeSegment(courseIdMatch[1]);
@@ -600,7 +802,7 @@ export function createStudyServer({
       if (method === "POST" && pathname === "/api/sessions") {
         const body = await readJsonBody(req);
         const result = await store.addSession(body);
-        return sendJson(res, 201, { ok: true, ...result });
+        return sendJson(res, result.idempotentReplay ? 200 : 201, { ok: true, ...result });
       }
 
       // =====================================================================
@@ -609,6 +811,12 @@ export function createStudyServer({
 
       if (method === "GET" && pathname === "/api/library") {
         return sendJson(res, 200, { ok: true, ...store.scanLibrary() });
+      }
+
+      if (method === "POST" && pathname === "/api/materials/import-copy") {
+        const body = await readJsonBody(req, 35 * 1024 * 1024);
+        const result = store.importMaterialCopy(body || {});
+        return sendJson(res, result.copied ? 201 : 200, result);
       }
 
       if (method === "GET" && pathname === "/api/library/file") {
@@ -653,7 +861,30 @@ export function createStudyServer({
           contentBase64: body.contentBase64,
           maxChars: body.maxChars,
         });
-        return sendJson(res, 200, extracted);
+        return sendJson(res, 200, store.enrichExtractedCandidates(extracted, body.deckId || ""));
+      }
+
+      if (method === "GET" && pathname === "/api/import/batches") {
+        return sendJson(res, 200, { ok: true, batches: store.listImportBatches() });
+      }
+
+      if (method === "POST" && pathname === "/api/import/batch") {
+        const body = await readJsonBody(req, 10 * 1024 * 1024);
+        const result = await store.commitImportBatch(body || {});
+        return sendJson(res, result.idempotentReplay ? 200 : 201, result);
+      }
+
+      const importBatchMatch = pathname.match(/^\/api\/import\/batch\/([^/]+)$/);
+      if (method === "DELETE" && importBatchMatch) {
+        const batchId = decodeSegment(importBatchMatch[1]);
+        const result = await store.deleteImportBatch(batchId);
+        return sendJson(res, 200, result);
+      }
+
+      if (method === "POST" && pathname === "/api/advisor/query") {
+        const body = await readJsonBody(req);
+        const result = store.queryAdvisor(body || {});
+        return sendJson(res, 200, result);
       }
 
       // =====================================================================
@@ -667,7 +898,7 @@ export function createStudyServer({
       return sendError(res, 404, `Route not found: ${method} ${pathname}`);
     } catch (err) {
       const code = Number(err?.statusCode) || (/not found/i.test(err?.message || "") ? 404 : /required|invalid|malformed|cannot|empty|nothing to undo|unsupported/i.test(err?.message || "") ? 400 : 500);
-      return sendError(res, code, err?.message || "Internal server error");
+      return sendError(res, code, err?.message || "Internal server error", err?.payload || null);
     }
   });
 

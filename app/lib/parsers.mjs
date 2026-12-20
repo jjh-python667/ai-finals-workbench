@@ -53,6 +53,12 @@ export function revealClozeText(text) {
   return parseClozeSegments(text).map(p => p.kind === "text" ? p.value : `**${p.answer}**`).join("");
 }
 
+export function maskClozeForClosedBook(text) {
+  return parseClozeSegments(String(text || ""))
+    .map((p) => (p.kind === "text" ? p.value : "[______]"))
+    .join("");
+}
+
 function cleanTags(tags) {
   const out = [];
   const seen = new Set();
@@ -92,14 +98,15 @@ function unescapeHtmlBr(str) {
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
 }
 
-function normalizeParsedCard(raw, { deckId, defaultTags = [] }) {
+function normalizeParsedCard(raw, { deckId, defaultTags = [], trackProvided = false }) {
+  const hasOwn = (k) => Boolean(raw && typeof raw === "object" && Object.prototype.hasOwnProperty.call(raw, k) && raw[k] !== undefined);
   const front = String(raw?.front || "").trim();
   let back = String(raw?.back || "").trim();
   const steps = Array.isArray(raw?.steps)
     ? raw.steps.map((s) => String(s || "").trim()).filter(Boolean)
     : [];
-  const hint = String(raw?.hint || "").trim();
-  const sourceRef = String(raw?.sourceRef || "").trim();
+  const hint = String(raw?.hint ?? "").trim();
+  const sourceRef = String(raw?.sourceRef ?? "").trim();
   const tags = cleanTags([...(defaultTags || []), ...(Array.isArray(raw?.tags) ? raw.tags : [])]);
 
   if (!front) return null;
@@ -121,8 +128,9 @@ function normalizeParsedCard(raw, { deckId, defaultTags = [] }) {
   }
 
   const id = typeof raw?.id === "string" && raw.id.trim() ? raw.id.trim() : generateCardId(deckId, front);
+  const courseId = hasOwn("courseId") ? (raw.courseId === null ? "" : String(raw.courseId).trim()) : undefined;
 
-  return {
+  const out = {
     id,
     cardType,
     front,
@@ -131,9 +139,17 @@ function normalizeParsedCard(raw, { deckId, defaultTags = [] }) {
     steps,
     tags,
     sourceRef,
-    courseId: raw?.courseId || undefined,
+    courseId,
     mistakeId: raw?.mistakeId ?? null,
   };
+  if (trackProvided) {
+    const provided = [];
+    for (const key of ["cardType", "hint", "steps", "tags", "sourceRef", "courseId", "mistakeId"]) {
+      if (hasOwn(key)) provided.push(key);
+    }
+    out.providedFields = provided;
+  }
+  return out;
 }
 
 /**
@@ -234,13 +250,19 @@ export function parseDeckJson(contentOrObj, { deckId = "" } = {}) {
   if (!data || typeof data !== "object") {
     throw new Error("Invalid .deck.json payload.");
   }
+  const hasOwn = (k) => Object.prototype.hasOwnProperty.call(data, k) && data[k] !== undefined;
   const deckName = String(data.deckName || deckId || "Untitled Deck").trim();
   const effectiveDeckId = deckId || sanitizeSlug(deckName);
-  const course = String(data.course || "").trim();
+  const course = String(data.course ?? "").trim();
+  const courseId = hasOwn("courseId") ? (data.courseId === null ? "" : String(data.courseId).trim()) : undefined;
+  const providedFields = [];
+  for (const key of ["deckName", "course", "courseId", "updatedAt"]) {
+    if (hasOwn(key)) providedFields.push(key);
+  }
   const rawCards = Array.isArray(data.cards) ? data.cards : [];
   const cards = [];
   for (const rc of rawCards) {
-    const normalized = normalizeParsedCard(rc, { deckId: effectiveDeckId });
+    const normalized = normalizeParsedCard(rc, { deckId: effectiveDeckId, trackProvided: true });
     if (normalized) cards.push(normalized);
   }
   return {
@@ -248,7 +270,8 @@ export function parseDeckJson(contentOrObj, { deckId = "" } = {}) {
     deckId: effectiveDeckId,
     deckName,
     course,
-    courseId: data.courseId || undefined,
+    courseId,
+    providedFields,
     updatedAt: data.updatedAt || null,
     cards,
   };
@@ -826,23 +849,47 @@ export function extractFormulasFromText(text) {
 /**
  * Extract headings/pages/slides outline and auto-generated editable candidate flashcard drafts.
  */
-function analyzeExtractedText(text, fileName) {
+function analyzeExtractedText(text, fileName, { format = "", meta = {} } = {}) {
   const lines = String(text || "").split(/\r?\n/);
   const outline = [];
   let currentSection = {
     title: path.basename(fileName || "讲义笔记", path.extname(fileName || "")),
     level: 1,
-    sourceRef: "",
+    sourceRef: fileName || "",
+    page: null,
+    slide: null,
+    cell: null,
+    provenanceVerified: false,
     lines: [],
+  };
+
+  const assessQuality = (body) => {
+    const reasons = [];
+    const trimmed = String(body || "").trim();
+    if (!trimmed) reasons.push("空文本");
+    else if (trimmed.length < 15) reasons.push("内容过短，建议复核");
+    if (/!\[[^\]]*\]\([^)]+\)|\[图片\]|\[image\]/i.test(trimmed)) reasons.push("含图片占位，需人工核对");
+    const dollarCount = (trimmed.match(/(?<!\\)\$/g) || []).length;
+    if (dollarCount % 2 === 1) reasons.push("公式定界符未闭合，需复核");
+    if (/(?:^|\n)[^\n]{1,4}\n[^\n]{1,4}\n[^\n]{1,4}(?:\n|$)/.test(trimmed)) reasons.push("疑似 PDF/讲义错行");
+    return reasons;
   };
 
   const flushSection = () => {
     const body = currentSection.lines.join("\n").trim();
     if (body || outline.length === 0) {
+      const qualityIssues = assessQuality(body);
       outline.push({
+        id: `sec_${outline.length + 1}`,
         title: currentSection.title,
         level: currentSection.level,
         sourceRef: currentSection.sourceRef,
+        page: currentSection.page,
+        slide: currentSection.slide,
+        cell: currentSection.cell,
+        provenanceVerified: Boolean(currentSection.provenanceVerified),
+        charCount: body.length,
+        qualityIssues,
         snippet: body.slice(0, 320),
         fullText: body,
       });
@@ -851,7 +898,7 @@ function analyzeExtractedText(text, fileName) {
 
   for (const line of lines) {
     const mdHeading = line.match(/^(#{1,4})\s+(.+?)\s*#*$/);
-    const pageMarker = line.match(/^===\s*(Page|Slide)\s+(\d+(?:\/\d+)?)\s*===$/i);
+    const pageMarker = line.match(/^===\s*(Page|Slide)\s+(\d+)(?:\/(\d+))?\s*===$/i);
     const cellMarker = line.match(/^---\s*Cell\s+(\d+)\s*\(([^)]+)\)\s*---$/i);
     const texSection = line.match(/^\\(?:sub)*section\*?\{([^}]+)\}/);
 
@@ -861,14 +908,25 @@ function analyzeExtractedText(text, fileName) {
         title: mdHeading[2].trim(),
         level: mdHeading[1].length,
         sourceRef: `${fileName} · ${mdHeading[2].trim()}`,
+        page: null,
+        slide: null,
+        cell: null,
+        provenanceVerified: true,
         lines: [],
       };
     } else if (pageMarker) {
       if (currentSection.lines.length > 0) flushSection();
+      const kind = pageMarker[1].toLowerCase();
+      const num = Number(pageMarker[2]);
+      const suffix = pageMarker[3] ? `${pageMarker[2]}/${pageMarker[3]}` : pageMarker[2];
       currentSection = {
-        title: `${pageMarker[1]} ${pageMarker[2]}`,
+        title: `${pageMarker[1]} ${suffix}`,
         level: 2,
-        sourceRef: `${fileName} · ${pageMarker[1]} ${pageMarker[2]}`,
+        sourceRef: `${fileName} · ${pageMarker[1]} ${suffix}`,
+        page: kind === "page" ? num : null,
+        slide: kind === "slide" ? num : null,
+        cell: null,
+        provenanceVerified: true,
         lines: [],
       };
     } else if (cellMarker) {
@@ -877,6 +935,10 @@ function analyzeExtractedText(text, fileName) {
         title: `Cell ${cellMarker[1]} (${cellMarker[2]})`,
         level: 2,
         sourceRef: `${fileName} · Cell ${cellMarker[1]}`,
+        page: null,
+        slide: null,
+        cell: Number(cellMarker[1]),
+        provenanceVerified: true,
         lines: [],
       };
     } else if (texSection) {
@@ -885,6 +947,10 @@ function analyzeExtractedText(text, fileName) {
         title: texSection[1].trim(),
         level: 2,
         sourceRef: `${fileName} · ${texSection[1].trim()}`,
+        page: null,
+        slide: null,
+        cell: null,
+        provenanceVerified: true,
         lines: [],
       };
     } else {
@@ -902,6 +968,9 @@ function analyzeExtractedText(text, fileName) {
     const back = String(card.back || "").trim();
     if (!front || !back || seenFronts.has(front)) return;
     seenFronts.add(front);
+    const qualityReasons = Array.from(new Set([...(card.qualityReasons || []), ...assessQuality(`${front}\n${back}`)]));
+    if (!card.provenanceVerified) qualityReasons.push("缺少可核页码/章节来源");
+    const needsReview = Boolean(card.needsReview || qualityReasons.length > 0);
     candidateCards.push({
       cardType: card.cardType || (hasClozeSyntax(front) ? "cloze" : "basic"),
       front,
@@ -910,10 +979,15 @@ function analyzeExtractedText(text, fileName) {
       steps: Array.isArray(card.steps) ? card.steps : [],
       tags: cleanTags(card.tags || [path.basename(fileName || "讲义", path.extname(fileName || ""))]),
       sourceRef: card.sourceRef || fileName || "",
+      originType: card.originType || "summary", // excerpt | summary | inferred
+      provenanceVerified: Boolean(card.provenanceVerified),
+      needsReview,
+      reviewReason: needsReview ? qualityReasons.join("；") : "",
+      qualityReasons,
     });
   };
 
-  // 1. Direct Obsidian/Mochi cards already present in the note
+  // 1. Direct Obsidian/Mochi cards already present in the note (originType = excerpt)
   const options = { deckId: sanitizeSlug(fileName || "extract") };
   for (const block of text.split(/^\s*---+\s*$/m)) {
     if (candidateCards.length >= 20) break;
@@ -923,7 +997,12 @@ function analyzeExtractedText(text, fileName) {
       .filter(line => hasClozeSyntax(line) || /[^:\s]\s*:{2,3}\s*[^:\s]/.test(line))
       .join("\n");
     for (const card of parseMarkdownCards(source, options).slice(0, 20 - candidateCards.length)) {
-      pushCandidate(card);
+      pushCandidate({
+        ...card,
+        sourceRef: card.sourceRef || fileName || "",
+        originType: "excerpt",
+        provenanceVerified: Boolean(card.sourceRef || fileName),
+      });
     }
   }
 
@@ -941,6 +1020,9 @@ function analyzeExtractedText(text, fileName) {
         back: `${topFormula.raw}\n\n讲义要点：${sec.fullText.slice(0, 420)}`,
         tags: [sec.title.slice(0, 24), "公式考点"],
         sourceRef: sec.sourceRef,
+        originType: "summary",
+        provenanceVerified: sec.provenanceVerified,
+        qualityReasons: sec.qualityIssues,
       });
       continue;
     }
@@ -956,6 +1038,9 @@ function analyzeExtractedText(text, fileName) {
         back: defMatch[2].trim(),
         tags: [sec.title.slice(0, 24), "概念定义"],
         sourceRef: sec.sourceRef,
+        originType: "excerpt",
+        provenanceVerified: sec.provenanceVerified,
+        qualityReasons: sec.qualityIssues,
       });
     } else if (sec.title && !/^(Page|Slide|Cell)\s+\d+/i.test(sec.title) && sec.fullText.length >= 30) {
       pushCandidate({
@@ -964,12 +1049,36 @@ function analyzeExtractedText(text, fileName) {
         back: sec.fullText.slice(0, 450),
         tags: [sec.title.slice(0, 24)],
         sourceRef: sec.sourceRef,
+        originType: "inferred",
+        provenanceVerified: sec.provenanceVerified,
+        qualityReasons: sec.qualityIssues,
       });
     }
   }
 
+  const sections = outline.map(({ id, title, level, sourceRef, page, slide, cell, provenanceVerified, charCount, qualityIssues, snippet }) => ({
+    id, title, level, sourceRef, page, slide, cell, provenanceVerified, charCount, qualityIssues, snippet,
+  }));
+
+  const isPdf = String(format || "").toLowerCase() === "pdf";
+  const pagesWithoutText = Array.isArray(meta?.pagesWithoutText) ? meta.pagesWithoutText : [];
+  const totalPages = Number(meta?.pages || 0);
+  const noTextExtracted = (isPdf && totalPages > 0 && pagesWithoutText.length === totalPages) || (!String(text || "").trim());
+  const scannedPdf = {
+    isScanned: Boolean(isPdf && totalPages > 0 && pagesWithoutText.length === totalPages),
+    noTextExtracted: Boolean(noTextExtracted),
+    pagesWithoutText,
+    ocrGuidance: isPdf && pagesWithoutText.length > 0
+      ? "未提取到文字（疑似扫描件或纯图页）。可使用本地 OCR（如 Tesseract / PaddleOCR）转为可检索 PDF 或 Markdown 后再导入；当前环境未内置 OCR 组件，不会将文件上传外网。"
+      : "",
+  };
+
   return {
-    outline: outline.map(({ title, level, sourceRef, snippet }) => ({ title, level, sourceRef, snippet })),
+    outline: sections,
+    sections,
+    scannedPdf,
+    noTextExtracted: scannedPdf.noTextExtracted,
+    ocrGuidance: scannedPdf.ocrGuidance,
     formulas,
     candidateCards,
   };
@@ -1102,7 +1211,10 @@ export async function extractLectureMaterial({ filePath, fileName, contentBase64
     const studyText = ext === ".ipynb"
       ? sliced.replace(/^--- Cell \d+ \(code\) ---[\s\S]*?(?=^--- Cell \d+ \(|(?![\s\S]))/gm, "")
       : sliced;
-    const analysis = analyzeExtractedText(studyText.replace(/```[\s\S]*?(?:```|$)/g, ""), displayName);
+    const analysis = analyzeExtractedText(studyText.replace(/```[\s\S]*?(?:```|$)/g, ""), displayName, {
+      format: ext.slice(1),
+      meta,
+    });
 
     return {
       ok: true,
@@ -1113,8 +1225,13 @@ export async function extractLectureMaterial({ filePath, fileName, contentBase64
       truncated,
       content: sliced,
       outline: analysis.outline,
+      sections: analysis.sections,
+      scannedPdf: analysis.scannedPdf,
+      noTextExtracted: analysis.noTextExtracted,
+      ocrGuidance: analysis.ocrGuidance,
       formulas: analysis.formulas,
       candidateCards: analysis.candidateCards,
+      candidates: analysis.candidateCards,
     };
   } finally {
     if (tempDir) {

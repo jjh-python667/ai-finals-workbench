@@ -31,4 +31,4 @@ jobs:
       - name: Install document readers for real PDF, PPTX and DOCX fixtures
         run: python3 -m pip install pypdf python-pptx python-docx
       - run: node scripts/check-assets.mjs
-      - run: node --test app/tests/core.test.mjs
+      - run: node --test app/tests/core.test.mjs app/tests/p0-reliability.test.mjs app/tests/p1-experience.test.mjs app/tests/p2-scale.test.mjs

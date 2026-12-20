@@ -55,6 +55,7 @@ import {
 import { withStudyLock, writeBatch } from "../lib/study-files.mjs";
 import { StudyStore, safeResolveInside, getDayKey, createDefaultCourses, inferCourseId } from "../lib/store.mjs";
 import { renderRichContent } from "../public/js/render.js";
+import { requiredScore } from "../public/js/views/finals.js";
 import { createStudyServer } from "../server.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -751,7 +752,8 @@ describe("StudyStore & Local HTTP Server Integration (isolated temp root)", () =
     assert.ok(qMistakesCram.json.queue.some((c) => c.id === wrongCardId));
 
     // Regression: POST /api/mistakes with cardId links bidirectionally, and DELETE clears card.mistakeId
-    const directCardId = qs[0].cardId;
+    const directCardId = Object.values(instance.store.state.cards).find((c) => !c.mistakeId)?.id || qs[0].cardId;
+    assert.equal(instance.store.state.cards[directCardId].mistakeId, null);
     const directMistake = await rawHttpRequest({
       port,
       method: "POST",
@@ -1007,6 +1009,72 @@ describe("Windows Launcher & Icon Packaging", () => {
       [16, 32, 48, 64, 128, 256]
     );
   });
+});
+
+test("finals plan respects local dates, recorded focus, conflicts and chapter progress", async t => {
+  const opts = isolated(t);
+  const st = new StudyStore(opts);
+  const now = new Date(2026, 11, 31, 0, 10);
+  await st.updateCourse("ml", { examDate: "2026-12-31" });
+  await st.updateCourse("dl", { examDate: "2026-12-31" });
+  await st.createCourse({ id: "finished", name: "考完", examDate: "2026-12-30", chapters: [{ title: "已考" }] });
+  await st.addMistake({ course: "机器学习", question: "测试", correctKey: "答案", mastery: 1 });
+  await st.updateSettings({ dailyStudyMinutes: 35 });
+  await st.addSession({ minutes: 25 }, now);
+  const plan = st.getBootstrap(now).finals;
+  assert.equal(plan.focused, 10);
+  assert.equal(plan.days.length, 7);
+  assert.equal(plan.days[1].date, "2027-01-01");
+  assert.deepEqual(plan.days[0].exams, ["机器学习", "深度学习"]);
+  assert.equal(plan.days[0].tasks[0].kind, "mistakes");
+  assert.equal(plan.days[0].minutes, 25);
+  assert.equal(plan.days[0].shortfalls.length, 2);
+  for (const [index, day] of plan.days.entries()) {
+    assert.ok(day.minutes <= 35);
+    assert.equal(day.tasks.reduce((n, v) => n + v.minutes, 0), day.minutes);
+    assert.ok(day.tasks.every(item => item.courseId !== "finished" && (!index || !["ml","dl"].includes(item.courseId))));
+  }
+  await st.updateCourse("ml", { completedChapter: "ml-ch1", regularScore: 0, finalWeight: 75 });
+  const restored = new StudyStore(opts);
+  assert.equal(restored.getCourseById("ml").chapters[0].done, true);
+  assert.equal(restored.getCourseById("ml").regularScore, 0);
+  assert.equal(restored.getCourseById("ml").finalWeight, 75);
+  assert.equal(restored.getBootstrap(now).finals.budget, 35);
+  await restored.updateSettings({ dailyStudyMinutes: 1 });
+  await restored.addSession({ minutes: 10 }, now);
+  assert.equal(restored.getBootstrap(now).finals.days[0].tasks.length, 0);
+});
+
+test("same-time exams warn, late tasks stop at the exam and invalid times are rejected", async t => {
+  const st = new StudyStore(isolated(t));
+  for (const id of ["ml", "dl"]) {
+    await st.updateCourse(id, { examDate: "2026-10-05", examTime: "09:00", examRoom: "东楼" });
+  }
+  await assert.rejects(st.updateCourse("ml", { examTime: "25:00" }));
+  const first = st.getBootstrap(new Date(2026, 9, 5, 8, 50)).finals.days[0];
+  assert.equal(first.conflicts.length, 1);
+  assert.match(first.exams[0], /东楼/);
+  assert.equal(first.tasks[0].minutes, 10);
+  assert.ok(first.tasks.slice(1).every(t => !["ml", "dl"].includes(t.courseId)));
+  const after = st.getBootstrap(new Date(2026, 9, 5, 9, 0)).finals.days[0];
+  assert.ok(after.tasks.every(t => !["ml","dl"].includes(t.courseId)));
+  assert.deepEqual(after.shortfalls, []);
+});
+
+test("a first exam with no deck or syllabus can start by collecting materials", async t => {
+  const st = new StudyStore(isolated(t));
+  const now = new Date(2026, 11, 30, 10);
+  const c = await st.createCourse({ name: "大学英语", examDate: "2026-12-30" });
+  const tasks = st.getBootstrap(now).finals.days.flatMap(day => day.tasks).filter(task => task.courseId === c.id);
+  assert.deepEqual(tasks.map(task => task.kind), ["materials"]);
+  assert.equal(st.state.reviewLogs.length, 0);
+});
+
+test("grade targets round upward and distinguish impossible and already sufficient totals", () => {
+  assert.equal(requiredScore(90, 85, 60), 94);
+  assert.equal(requiredScore(60, 0, 50), 120);
+  assert.equal(requiredScore(60, 100, 30), 0);
+  assert.equal(requiredScore(80, 50, 100), 80);
 });
 
 function isolated(t) {

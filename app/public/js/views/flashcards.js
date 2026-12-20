@@ -5,6 +5,7 @@ import {
   renderRichContent,
   renderMath,
   formatIntervalLabel,
+  formatNextDueDate,
   formatCardState,
   formatCardType,
   formatShortDate,
@@ -36,17 +37,71 @@ function normalizeCardsResponse(res) {
   return res?.cards || res?.items || [];
 }
 
+function formatUndoPreviewText(undoTarget) {
+  if (!undoTarget) return '';
+  const front = truncatePlain(undoTarget.cardFront || undoTarget.cardId || '上一张卡片', 26);
+  const srcParts = [];
+  if (undoTarget.deckName) srcParts.push(undoTarget.deckName);
+  if (undoTarget.mode === 'cram') {
+    srcParts.push(undoTarget.affectedFsrs ? '冲刺(写回)' : '冲刺');
+  } else if (undoTarget.source) {
+    srcParts.push(undoTarget.source);
+  } else {
+    srcParts.push('FSRS 复习');
+  }
+  if (undoTarget.round) srcParts.push(`第 ${undoTarget.round} 轮`);
+  return `撤销：${front} · ${srcParts.join(' · ')}`;
+}
+
+function readCramPrefs() {
+  try {
+    const raw = sessionStorage.getItem('ai_study_cram_prefs_v1');
+    if (raw) return JSON.parse(raw);
+  } catch (_) {}
+  return null;
+}
+
+function saveCramPrefs(prefs) {
+  try {
+    sessionStorage.setItem('ai_study_cram_prefs_v1', JSON.stringify(prefs));
+  } catch (_) {}
+}
+
 export async function mountFlashcards(container, ctx) {
   const params = ctx.store.routeParams || {};
+  const savedCram = readCramPrefs();
+  const initialReschedule = params.reschedule === '1' || params.reschedule === 'true'
+    ? true
+    : params.reschedule === '0' || params.reschedule === 'false'
+      ? false
+      : Boolean(savedCram?.affectFsrsInCram);
+
+  const savedUi = ctx.getRouteUiState('flashcards');
+  const hasExplicitFilter = Boolean(params.filter || params.deck || params.course || params.tag || params.card || params.onlyLeeches || params.onlyMistakes);
+  const validQueueFilters = new Set(['all', 'due', 'new', 'high_risk', 'ahead']);
+  const initialQueueFilter = validQueueFilters.has(params.filter)
+    ? params.filter
+    : !hasExplicitFilter && validQueueFilters.has(savedUi.queueFilter)
+      ? savedUi.queueFilter
+      : 'all';
 
   const state = {
     decks: ctx.getDecksArray(),
     mode: params.mode === 'cram' ? 'cram' : 'fsrs',
-    affectFsrsInCram: false,
+    queueFilter: initialQueueFilter,
+    queueLimit: params.limit ? Math.max(1, Math.min(200, Number(params.limit) || 60)) : null,
+    emptyReason: null,
+    emptyMessage: '',
+    emptyAlternatives: [],
+    affectFsrsInCram: initialReschedule,
+    cramSessionId: params.cramSessionId || (params.mode === 'cram' && !params.card ? savedCram?.cramSessionId || null : null),
+    cramSession: null,
+    cramCursor: 0,
+    nextCursor: null,
     singleCard: params.card || '',
-    deckId: params.deck || '',
-    courseId: params.course || '',
-    tag: params.tag || '',
+    deckId: params.deck || (!hasExplicitFilter ? savedUi.deckId || '' : ''),
+    courseId: params.course || (!hasExplicitFilter ? savedUi.courseId || '' : ''),
+    tag: params.tag || (!hasExplicitFilter ? savedUi.tag || '' : ''),
     onlyLeeches: params.onlyLeeches === '1' || params.onlyLeeches === 'true',
     onlyMistakes: params.onlyMistakes === '1' || params.onlyMistakes === 'true',
     queue: [],
@@ -55,10 +110,14 @@ export async function mountFlashcards(container, ctx) {
     showHint: false,
     showFeynman: false,
     feynmanText: '',
+    firstStepPrompt: '',
     revealedSteps: 1,
     cardShownAt: Date.now(),
     submitting: false,
-    undoToken: ctx.store.bootstrap?.summary?.undoToken || null,
+    undoToken: ctx.store.bootstrap?.summary?.undoTarget?.undoToken || ctx.store.bootstrap?.summary?.undoToken || null,
+    undoTarget: ctx.store.bootstrap?.summary?.undoTarget || ctx.store.bootstrap?.summary?.undoPreview || null,
+    undoBuryToken: null,
+    undoRejectedMsg: '',
     sessionRatings: [],
     browserLimit: 80,
     sessionStats: { reviewed: 0, passed: 0, totalMs: 0 },
@@ -69,6 +128,39 @@ export async function mountFlashcards(container, ctx) {
     allTags: [],
     loadingQueue: true,
   };
+
+  function persistRouteFilters() {
+    ctx.saveRouteUiState('flashcards', {
+      queueFilter: state.queueFilter,
+      deckId: state.deckId,
+      courseId: state.courseId,
+      tag: state.tag,
+    });
+  }
+
+  function persistCramSettings() {
+    saveCramPrefs({
+      affectFsrsInCram: state.affectFsrsInCram,
+      cramSessionId: state.cramSessionId,
+      deckId: state.deckId,
+      courseId: state.courseId,
+      tag: state.tag,
+      onlyLeeches: state.onlyLeeches,
+      onlyMistakes: state.onlyMistakes,
+    });
+  }
+
+  function applyUndoInfo(res) {
+    if (!res) return;
+    const target = res.undoTarget ?? res.undoPreview ?? res.latestUndo ?? undefined;
+    if (target !== undefined) {
+      state.undoTarget = target || null;
+      state.undoToken = target?.undoToken || res.undoToken || null;
+    } else if ('undoToken' in res) {
+      state.undoToken = res.undoToken || null;
+      if (!state.undoToken) state.undoTarget = null;
+    }
+  }
 
   async function refreshDecks() {
     try {
@@ -82,27 +174,61 @@ export async function mountFlashcards(container, ctx) {
   let queueRequest = 0;
   let browserRequest = 0;
   let searchTimer;
-  async function loadQueue(silent = false, offset = 0) {
+  async function loadQueue(silent = false, cursorOrOffset = null, { resetSession = false } = {}) {
     const request = ++queueRequest;
     state.loadingQueue = true;
+    state.undoRejectedMsg = '';
     if (!silent) render();
     try {
       const qs = new URLSearchParams();
       qs.set('mode', state.mode);
+      if (state.mode === 'fsrs' && state.queueFilter && state.queueFilter !== 'all') {
+        qs.set('filter', state.queueFilter);
+      }
       if (state.deckId) qs.set('deckId', state.deckId);
       if (state.courseId) qs.set('courseId', state.courseId);
       if (state.tag) qs.set('tag', state.tag);
       if (state.onlyLeeches) qs.set('onlyLeeches', '1');
       if (state.onlyMistakes) qs.set('onlyMistakes', '1');
-      qs.set('limit', state.mode === 'cram' ? '200' : '60');
-      if (offset) qs.set('offset', String(offset));
-      if (state.singleCard && state.mode === 'cram') qs.set('cardId', state.singleCard);
+      qs.set('limit', String(state.queueLimit || (state.mode === 'cram' ? 200 : 60)));
+      persistRouteFilters();
+      if (state.mode === 'cram') {
+        qs.set('reschedule', state.affectFsrsInCram ? '1' : '0');
+        if (resetSession) {
+          qs.set('resetSession', '1');
+          state.cramSessionId = null;
+        } else if (state.cramSessionId) {
+          qs.set('cramSessionId', state.cramSessionId);
+        }
+        if (cursorOrOffset != null) {
+          qs.set('cursor', String(cursorOrOffset));
+          qs.set('offset', String(cursorOrOffset));
+        }
+        if (state.singleCard) qs.set('cardId', state.singleCard);
+      } else if (cursorOrOffset) {
+        qs.set('offset', String(cursorOrOffset));
+      }
 
       const res = await ctx.api(`/api/study/queue?${qs.toString()}`);
       if (request !== queueRequest) return;
       state.queue = normalizeQueueResponse(res);
-      state.nextOffset = res.nextOffset;
-      state.undoToken = res.undoToken || null;
+      state.emptyReason = res.emptyReason || null;
+      state.emptyMessage = res.emptyMessage || '';
+      state.emptyAlternatives = Array.isArray(res.alternatives) ? res.alternatives : [];
+      state.nextOffset = res.nextOffset ?? null;
+      state.nextCursor = res.nextCursor ?? res.nextOffset ?? null;
+      state.cramCursor = res.cursor ?? 0;
+      if (state.mode === 'cram') {
+        state.cramSessionId = res.cramSessionId || res.cramSession?.id || state.cramSessionId;
+        state.cramSession = res.cramSession || null;
+        if (res.cramSession && typeof res.cramSession.reschedule === 'boolean') {
+          state.affectFsrsInCram = res.cramSession.reschedule;
+        }
+        persistCramSettings();
+      } else {
+        state.cramSession = null;
+      }
+      applyUndoInfo(res);
       state.currentIndex = 0;
       resetCardViewState();
 
@@ -153,7 +279,8 @@ export async function mountFlashcards(container, ctx) {
     state.revealed = false;
     state.showHint = false;
     state.feynmanText = '';
-    state.revealedSteps = 1;
+    state.firstStepPrompt = '';
+    state.revealedSteps = 0;
     state.cardShownAt = Date.now();
   }
 
@@ -169,13 +296,60 @@ export async function mountFlashcards(container, ctx) {
     renderStageOnly();
   }
 
+  async function burySiblings(card) {
+    if (!card || state.submitting) return;
+    try {
+      const res = await ctx.api('/api/study/bury-siblings', {
+        method: 'POST',
+        body: { cardId: card.id },
+      });
+      const buriedCount = Number(res?.buriedCount ?? res?.buriedIds?.length ?? 0);
+      if (buriedCount === 0) {
+        ctx.toast('当前卡片没有同源相邻挖空/姊妹卡可暂缓', 'info');
+        return;
+      }
+      state.undoBuryToken = res.undoBuryToken || res.undoToken || null;
+      if (res.undoToken) applyUndoInfo(res);
+      const buriedSet = new Set(res.buriedIds || []);
+      state.queue = state.queue.filter((c) => !buriedSet.has(c.id));
+      ctx.toast(`🌙 已将 ${buriedCount} 张同源相邻卡暂缓至明天（不改 FSRS 参数）`, 'success', {
+        durationMs: 5000,
+        actionLabel: '撤销暂缓',
+        onAction: () => unburySiblings(state.undoBuryToken),
+      });
+      renderStageOnly();
+    } catch (err) {
+      ctx.toast(`暂缓同源卡失败：${err.message}`, 'error');
+    }
+  }
+
+  async function unburySiblings(token = state.undoBuryToken) {
+    if (!token) return;
+    try {
+      await ctx.api('/api/study/unbury-siblings', {
+        method: 'POST',
+        body: { undoBuryToken: token },
+      });
+      state.undoBuryToken = null;
+      ctx.toast('↩ 已撤销同源卡暂缓', 'info');
+      await loadQueue();
+    } catch (err) {
+      ctx.toast(`撤销暂缓失败：${err.message}`, 'warning');
+    }
+  }
+
   async function submitRating(rating) {
     const card = currentCard();
     if (!card || !state.revealed || state.submitting || state.loadingQueue) return;
     const request = queueRequest;
     state.submitting = true;
+    state.undoRejectedMsg = '';
     const durationMs = Math.max(300, Math.min(600000, Date.now() - state.cardShownAt));
     try {
+      const filter = state.queueFilter === 'high_risk'
+        ? 'high_risk'
+        : (card.fsrs?.state === 0 ? 'new' : state.queueFilter);
+      const independent = !state.showHint;
       const payload = {
         cardId: card.id,
         rating,
@@ -183,14 +357,26 @@ export async function mountFlashcards(container, ctx) {
         durationMs,
         mode: state.mode,
         affectFsrs: state.mode === 'fsrs' ? true : state.affectFsrsInCram,
+        cramSessionId: state.mode === 'cram' ? state.cramSessionId || undefined : undefined,
+        requeue: state.mode === 'cram' && rating === 1 ? true : undefined,
         selfNote: state.feynmanText.trim() || undefined,
       };
       const res = await ctx.api('/api/study/review', { method: 'POST', body: payload });
-      state.undoToken = res.undoToken;
-      state.sessionRatings.push({ token: res.undoToken, rating, durationMs });
+      applyUndoInfo(res);
+      if (res.cramSession) {
+        state.cramSession = res.cramSession;
+        state.cramSessionId = res.cramSession.id || state.cramSessionId;
+        persistCramSettings();
+      }
+      state.sessionRatings.push({ token: state.undoToken, rating, durationMs });
       state.sessionStats.reviewed += 1;
       if (rating >= 3) state.sessionStats.passed += 1;
       state.sessionStats.totalMs += durationMs;
+      ctx.recordPracticeOutcome?.({
+        courseId: card.courseId, deckId: card.deckId, mode: payload.mode, token: state.undoToken,
+        filter, independent,
+        passed: rating >= 3,
+      });
 
       ctx.refreshBootstrap({ silent: true }).catch(() => {});
       if (request !== queueRequest) return;
@@ -202,8 +388,10 @@ export async function mountFlashcards(container, ctx) {
         if (rating === 1 && res.card) {
           state.queue.splice(Math.min(3, state.queue.length), 0, { ...card, ...res.card, preview: res.preview });
         }
-        if (!state.queue.length && state.nextOffset != null) await loadQueue(true, state.nextOffset);
-        else {
+        const nextPageCursor = state.nextCursor ?? state.nextOffset;
+        if (!state.queue.length && nextPageCursor != null) {
+          await loadQueue(true, nextPageCursor);
+        } else {
           resetCardViewState();
           renderStageOnly();
         }
@@ -218,19 +406,33 @@ export async function mountFlashcards(container, ctx) {
   }
 
   async function handleUndo() {
-    if (state.submitting || !state.undoToken || state.loadingQueue) return;
+    if (state.submitting || state.loadingQueue) return;
+    if (!state.undoToken) {
+      ctx.toast('当前没有可撤销的单卡复习记录（模拟考提交不支持局部撤销）', 'info');
+      return;
+    }
     state.submitting = true;
     const token = state.undoToken;
+    const prevPreview = formatUndoPreviewText(state.undoTarget);
     try {
       const res = await ctx.api('/api/study/undo', { method: 'POST', body: { undoToken: token } });
-      state.undoToken = res.undoToken;
+      ctx.undoPracticeOutcome?.(token);
+      applyUndoInfo(res);
+      state.undoRejectedMsg = '';
+      if (res.cramSession) {
+        state.cramSession = res.cramSession;
+        state.cramSessionId = res.cramSession.id || state.cramSessionId;
+      }
       if (state.sessionRatings.at(-1)?.token === token) {
         const { rating, durationMs } = state.sessionRatings.pop();
         state.sessionStats.reviewed--;
         if (rating >= 3) state.sessionStats.passed--;
         state.sessionStats.totalMs -= durationMs;
       }
-      ctx.toast('↩ 已撤销上一次复习评分，恢复原有 FSRS 记忆状态', 'info');
+      ctx.toast(
+        prevPreview ? `↩ 已${prevPreview}` : '↩ 已撤销上一次复习评分，恢复原有记忆状态',
+        'info'
+      );
       await ctx.refreshBootstrap({ silent: true }).catch(() => {});
       await loadQueue();
       if (res?.card?.id) {
@@ -244,8 +446,21 @@ export async function mountFlashcards(container, ctx) {
       }
       if (state.browserOpen) loadBrowserCards();
     } catch (err) {
-      ctx.toast(`撤销失败：${err.message}`, 'warning');
-      if (err.status === 409) await loadQueue();
+      if (err.status === 409 || err.status === 400) {
+        state.undoRejectedMsg = err.message || '撤销令牌已失效或已过期，请刷新队列后再操作';
+        if (err.data?.latestUndo !== undefined) {
+          state.undoTarget = err.data.latestUndo;
+          state.undoToken = err.data.latestUndo?.undoToken || null;
+        }
+        ctx.toast(`撤销未执行：${state.undoRejectedMsg}`, 'warning', {
+          durationMs: 4500,
+          actionLabel: '刷新队列',
+          onAction: () => loadQueue(),
+        });
+        renderStageOnly();
+      } else {
+        ctx.toast(`撤销失败：${err.message}`, 'warning');
+      }
     } finally {
       state.submitting = false;
     }
@@ -254,7 +469,7 @@ export async function mountFlashcards(container, ctx) {
   async function sendCardToMistakes(card) {
     if (!card) return;
     const courseObj = ctx.getCourseById(card.courseId);
-    const courseName = courseObj?.name || card.tags?.[0] || '人工智能核心课';
+    const courseName = courseObj?.name || card.courseName || card.tags?.[0] || '人工智能核心课';
     const topic = card.tags?.join(' / ') || card.deckId || '闪卡薄弱点';
     const myError = state.feynmanText.trim() || '刷卡回忆卡壳 / 公式或推导细节不熟练';
 
@@ -262,6 +477,7 @@ export async function mountFlashcards(container, ctx) {
       await ctx.api('/api/mistakes', {
         method: 'POST',
         body: {
+          courseId: card.courseId || undefined,
           course: courseName,
           topic,
           question: card.front,
@@ -275,7 +491,7 @@ export async function mountFlashcards(container, ctx) {
       });
       ctx.toast('📝 已一键加入错题本（同步写入 mistakes.json 与 mistakes.md）', 'success', {
         actionLabel: '查看错题本',
-        onAction: () => ctx.navigate('mistakes'),
+        onAction: () => ctx.navigate('mistakes', card.courseId ? { courseId: card.courseId } : {}),
       });
       ctx.refreshBootstrap({ silent: true }).catch(() => {});
     } catch (err) {
@@ -606,6 +822,10 @@ Softmax 梯度满足 {{c1::$\\frac{\\partial L}{\\partial z_i} = \\hat{y}_i - y_
         <textarea id="edit-c-steps" class="input" style="min-height:76px;">${escapeHtml((card.steps || []).join('\n'))}</textarea>
       </label>
       <label class="field-label">
+        <span>个人笔记（同步时永久保留，不会被外部 .deck.json 覆盖）</span>
+        <textarea id="edit-c-note" class="input" style="min-height:60px;" placeholder="记录自己的易错口诀、理解视角或助记…">${escapeHtml(card.personalNote || '')}</textarea>
+      </label>
+      <label class="field-label">
         <span>来源标注</span>
         <input id="edit-c-source" class="input input-sm" type="text" value="${escapeHtml(card.sourceRef || '')}" />
       </label>
@@ -645,6 +865,7 @@ Softmax 梯度满足 {{c1::$\\frac{\\partial L}{\\partial z_i} = \\hat{y}_i - y_
                 hint: modalEl.querySelector('#edit-c-hint').value.trim(),
                 tags,
                 steps,
+                personalNote: modalEl.querySelector('#edit-c-note')?.value.trim() ?? '',
                 sourceRef: modalEl.querySelector('#edit-c-source').value.trim(),
               },
             });
@@ -914,36 +1135,96 @@ genanki.Package(deck).write_to_file("AI-期末冲刺.apkg")`;
         ? Math.round((state.sessionStats.passed / state.sessionStats.reviewed) * 100)
         : 100;
 
+    const undoPreviewText = formatUndoPreviewText(state.undoTarget);
+    const cramSkipped = Array.isArray(state.cramSession?.skippedCards) ? state.cramSession.skippedCards : [];
+    const cramUpdated = Array.isArray(state.cramSession?.updatedCards) ? state.cramSession.updatedCards : [];
+    const cramNoticeHtml = state.mode === 'cram' && (cramSkipped.length > 0 || cramUpdated.length > 0 || card?.sessionNotice)
+      ? `<div class="status-banner status-banner-warn" id="fc-cram-notices" style="padding:9px 12px;font-size:12.5px;">
+           <div>
+             ${cramSkipped.length > 0 ? `<div>⏸ 本轮冲刺中已跳过 ${cramSkipped.length} 张变动卡片：${escapeHtml(cramSkipped.slice(0, 3).map((x) => `${x.cardId}(${x.message || x.reason})`).join('；'))}</div>` : ''}
+             ${card?.sessionNotice ? `<div>✏️ 当前卡片内容已更新：${escapeHtml(card.sessionNotice.message || '内容已同步最新磁盘版本')}</div>` : cramUpdated.length > 0 ? `<div>✏️ 本轮有 ${cramUpdated.length} 张卡片内容已更新，进度位置保持不变</div>` : ''}
+           </div>
+         </div>`
+      : '';
+    const undoNoticeHtml = state.undoRejectedMsg
+      ? `<div class="status-banner status-banner-warn" id="fc-undo-error" style="padding:9px 12px;font-size:12.5px;">
+           <span>⚠️ ${escapeHtml(state.undoRejectedMsg)}</span>
+           <button type="button" class="btn btn-secondary btn-xs" id="fc-undo-refresh">刷新队列</button>
+         </div>`
+      : '';
+
     if (!card) {
+      const reasonTitleMap = {
+        daily_new_quota_zero: '今日新卡额度为 0（未混入其他队列）',
+        no_due_cards: '当前没有到期复习卡片',
+        all_buried: '本组卡片均已暂缓至明天',
+        all_suspended: '本组卡片均已暂停',
+        empty_deck: '当前牌组或筛选范围为空',
+        no_high_risk: '当前没有匹配的高危错题/顽固卡',
+      };
+      const emptyTitle =
+        state.sessionStats.reviewed > 0
+          ? '本轮队列已全部刷完！'
+          : reasonTitleMap[state.emptyReason] || '当前筛选条件下暂无可学卡片';
+      const emptyDesc =
+        state.sessionStats.reviewed > 0
+          ? `本次共完成 ${state.sessionStats.reviewed} 张主动回忆，良好/容易率 ${acc}%。`
+          : state.emptyMessage ||
+            (state.emptyReason === 'daily_new_quota_zero'
+              ? '你在设置中将每日新卡上限设为了 0。为避免口径混淆，这里不会自动混入到期复习卡；你可以改为复习到期卡、提前预习、切换冲刺模式或调高新卡额度。'
+              : '可以选择下方替代方案继续学习，或点击上方「速写/批量制卡」补充新考点。');
+      const alts = state.emptyAlternatives;
       stageHost.innerHTML = `
-        <div class="empty-state" style="padding:48px 24px;">
+        ${undoNoticeHtml}
+        ${cramNoticeHtml}
+        <div class="empty-state" id="fc-empty-state" data-empty-reason="${escapeHtml(state.emptyReason || '')}" style="padding:44px 24px;">
           <div class="empty-icon">${state.sessionStats.reviewed > 0 ? '🎉' : '✨'}</div>
-          <h3 class="empty-title">${state.sessionStats.reviewed > 0 ? '本轮队列已全部刷完！' : '当前筛选条件下暂无到期卡片'}</h3>
-          <p class="empty-desc">
-            ${
-              state.sessionStats.reviewed > 0
-                ? `本次共完成 ${state.sessionStats.reviewed} 张主动回忆，良好/容易率 ${acc}%。`
-                : '可以切换至「🔥 考前强化冲刺 (Cram)」模式无视到期时间高强度刷卡，或点击上方「速写/批量制卡」补充新考点。'
-            }
-          </p>
+          <h3 class="empty-title">${escapeHtml(emptyTitle)}</h3>
+          <p class="empty-desc">${escapeHtml(emptyDesc)}</p>
           <div style="display:flex;gap:10px;flex-wrap:wrap;justify-content:center;margin-top:6px;">
+            ${alts
+              .map(
+                (alt, idx) =>
+                  `<button type="button" class="btn ${idx === 0 ? 'btn-primary' : 'btn-secondary'}" data-empty-alt="${idx}">${escapeHtml(alt.label)}</button>`
+              )
+              .join('')}
             ${
-              state.mode === 'fsrs'
-                ? `<button type="button" class="btn btn-primary" id="fc-switch-cram">🔥 切换考前冲刺 (Cram) 继续刷</button>`
-                : `<button type="button" class="btn btn-primary" id="fc-reload-queue">🔄 重新拉取本组卡片</button>`
+              alts.length === 0
+                ? state.mode === 'fsrs'
+                  ? `<button type="button" class="btn btn-primary" id="fc-switch-cram">🔥 切换考前冲刺 (Cram) 继续刷</button>`
+                  : `<button type="button" class="btn btn-primary" id="fc-reload-queue">🔄 开启新一轮冲刺队列</button>`
+                : ''
             }
-            ${state.undoToken ? `<button type="button" class="btn btn-secondary" id="fc-empty-undo">↩ 撤销上一张评分</button>` : ''}
+            ${state.undoToken ? `<button type="button" class="btn btn-secondary" id="fc-empty-undo" title="${escapeHtml(undoPreviewText)}">↩ ${escapeHtml(undoPreviewText || '撤销上一张评分')}</button>` : ''}
+            ${state.undoBuryToken ? `<button type="button" class="btn btn-ghost" id="fc-empty-unbury">↩ 撤销暂缓同源卡</button>` : ''}
             <button type="button" class="btn btn-ghost" id="fc-go-exam">📝 去打一场限时模拟考</button>
           </div>
         </div>
       `;
+      stageHost.querySelector('#fc-undo-refresh')?.addEventListener('click', () => loadQueue());
+      stageHost.querySelectorAll('[data-empty-alt]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const alt = alts[Number(btn.dataset.emptyAlt)];
+          if (!alt) return;
+          if (alt.route && alt.route !== 'flashcards') {
+            ctx.navigate(alt.route, alt.params || {});
+            return;
+          }
+          const p = alt.params || {};
+          if (p.mode) state.mode = p.mode;
+          if (p.filter !== undefined) state.queueFilter = p.filter || 'all';
+          render();
+          loadQueue(false, null, { resetSession: state.mode === 'cram' });
+        });
+      });
       stageHost.querySelector('#fc-switch-cram')?.addEventListener('click', () => {
         state.mode = 'cram';
         render();
         loadQueue();
       });
-      stageHost.querySelector('#fc-reload-queue')?.addEventListener('click', () => loadQueue());
+      stageHost.querySelector('#fc-reload-queue')?.addEventListener('click', () => loadQueue(false, null, { resetSession: true }));
       stageHost.querySelector('#fc-empty-undo')?.addEventListener('click', () => handleUndo());
+      stageHost.querySelector('#fc-empty-unbury')?.addEventListener('click', () => unburySiblings());
       stageHost.querySelector('#fc-go-exam')?.addEventListener('click', () => ctx.navigate('exam'));
       return;
     }
@@ -966,21 +1247,46 @@ genanki.Package(deck).write_to_file("AI-期末冲刺.apkg")`;
     const hasMoreSteps = state.revealed && state.revealedSteps < steps.length;
 
     const isolatedCram = state.mode === 'cram' && !state.affectFsrsInCram;
-    const p1 = formatIntervalLabel(getPreviewForRating(card.preview, 1));
-    const p2 = formatIntervalLabel(getPreviewForRating(card.preview, 2));
-    const p3 = formatIntervalLabel(getPreviewForRating(card.preview, 3));
-    const p4 = formatIntervalLabel(getPreviewForRating(card.preview, 4));
+    const rawP1 = getPreviewForRating(card.preview, 1);
+    const rawP2 = getPreviewForRating(card.preview, 2);
+    const rawP3 = getPreviewForRating(card.preview, 3);
+    const rawP4 = getPreviewForRating(card.preview, 4);
+    const fmtRatePreview = (item) => {
+      if (isolatedCram) return '不改长期计划';
+      const dur = formatIntervalLabel(item);
+      const dt = formatNextDueDate(item);
+      return dt ? `${dur} · ${dt}` : dur;
+    };
+    const p1 = fmtRatePreview(rawP1);
+    const p2 = fmtRatePreview(rawP2);
+    const p3 = fmtRatePreview(rawP3);
+    const p4 = fmtRatePreview(rawP4);
+
+    const cramTotal = state.cramSession?.totalCards ?? state.queue.length;
+    const cramSeen = state.cramSession?.seenCount ?? state.sessionStats.reviewed;
+    const cramRemaining = state.cramSession?.remainingCount ?? state.queue.length;
 
     stageHost.innerHTML = `
+      ${undoNoticeHtml}
+      ${cramNoticeHtml}
       <div class="study-status-bar">
-        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-          <span>队列剩余 <strong class="mono-num" style="color:var(--text-primary);">${state.queue.length}</strong> 张</span>
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          ${
+            state.mode === 'cram'
+              ? `<span>本轮冲刺进度 <strong class="mono-num" style="color:var(--text-primary);">${cramSeen} / ${cramTotal}</strong>（剩余 ${cramRemaining}）</span>`
+              : `<span>队列剩余 <strong class="mono-num" style="color:var(--text-primary);">${state.queue.length}</strong> 张</span>`
+          }
           <span>本次已刷 <strong class="mono-num" style="color:var(--accent);">${state.sessionStats.reviewed}</strong> 张</span>
           ${state.sessionStats.reviewed > 0 ? `<span>掌握率 <strong class="mono-num" style="color:var(--success);">${acc}%</strong></span>` : ''}
-          ${state.mode === 'cram' ? `<span class="badge badge-warning">🔥 冲刺模式 · ${state.affectFsrsInCram ? '同步更新 FSRS' : '不打乱原计划'}</span>` : ''}
+          ${
+            state.mode === 'cram'
+              ? `<span id="fc-cram-mode-badge" class="badge ${state.affectFsrsInCram ? 'badge-danger' : 'badge-warning'}">${state.affectFsrsInCram ? '🔥 冲刺写回已开启' : '🔥 冲刺模式 · 不改长期计划'}</span>`
+              : ''
+          }
         </div>
-        <div style="display:flex;align-items:center;gap:8px;">
-          <button type="button" class="btn btn-ghost btn-xs" id="btn-fc-undo" ${state.undoToken ? '' : 'disabled'} title="撤销上一次评分 (Ctrl+Z)">↩ 撤销 <kbd>Ctrl+Z</kbd></button>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          ${undoPreviewText ? `<span id="fc-undo-preview" class="undo-preview-pill" title="${escapeHtml(undoPreviewText)}">${escapeHtml(undoPreviewText)}</span>` : ''}
+          <button type="button" class="btn btn-ghost btn-xs" id="btn-fc-undo" ${state.undoToken ? '' : 'disabled'} title="${escapeHtml(undoPreviewText || '撤销上一次复习评分 (Ctrl+Z)')}">↩ 撤销 <kbd>Ctrl+Z</kbd></button>
         </div>
       </div>
 
@@ -1006,6 +1312,7 @@ genanki.Package(deck).write_to_file("AI-期末冲刺.apkg")`;
               }
             </div>
             <button type="button" class="btn btn-ghost btn-xs" id="btn-fc-mistake" title="一键记入错题本 (M)">📝 错题</button>
+            <button type="button" class="btn btn-ghost btn-xs" id="btn-fc-bury-sib" title="将同源相邻挖空/姊妹卡暂缓至明天（不改 FSRS 参数）">🌙 暂缓同源卡</button>
             <button type="button" class="btn btn-ghost btn-xs" id="btn-fc-edit" title="编辑此卡 (E)">✏️</button>
             <button type="button" class="btn btn-ghost btn-xs" id="btn-fc-suspend" title="暂停此卡 (S)">⏸</button>
           </div>
@@ -1017,11 +1324,20 @@ genanki.Package(deck).write_to_file("AI-期末冲刺.apkg")`;
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             ${
               card.hint
-                ? `<button type="button" class="btn btn-ghost btn-xs" id="btn-fc-hint">💡 ${state.showHint ? '隐藏提示' : '查看提示'} <kbd>H</kbd></button>`
+                ? `<button type="button" class="btn btn-ghost btn-xs" id="btn-fc-hint">💡 ${state.showHint ? '隐藏第一层提示' : '第一层提示'} <kbd>H</kbd></button>`
                 : ''
             }
             <button type="button" class="btn btn-ghost btn-xs" id="btn-fc-feynman-toggle">✍️ ${state.showFeynman ? '收起费曼自检草稿区' : '打开费曼自检草稿区'}</button>
           </div>
+
+          ${
+            !state.revealed && steps.length > 0
+              ? `<label class="field-label" style="background:var(--bg-elevated);padding:10px 12px;border-radius:10px;border:1px solid var(--border-subtle);">
+                  <span>🧭 看完整推导前先想一想：第一步应该怎么做？</span>
+                  <input type="text" id="fc-first-step-input" class="input input-sm" value="${escapeHtml(state.firstStepPrompt)}" placeholder="写下你的第一步思路（选填，不触发快捷键）…" />
+                 </label>`
+              : ''
+          }
 
           ${state.showHint && card.hint ? `<div id="fc-hint-content" class="fc-hint-box"></div>` : ''}
 
@@ -1083,20 +1399,20 @@ genanki.Package(deck).write_to_file("AI-期末冲刺.apkg")`;
                  </button>`
               : `<div class="rating-grid">
                    <button type="button" class="rate-btn rate-1" data-rate="1">
-                     <span class="rate-btn-top"><kbd>1</kbd> 重来 Again</span>
-                     <span class="rate-btn-interval mono-num">${isolatedCram ? '不改排期' : escapeHtml(p1)}</span>
+                     <span class="rate-btn-top"><kbd>1</kbd> 忘了</span>
+                     <span class="rate-btn-interval mono-num">${escapeHtml(p1)}</span>
                    </button>
                    <button type="button" class="rate-btn rate-2" data-rate="2">
-                     <span class="rate-btn-top"><kbd>2</kbd> 困难 Hard</span>
-                     <span class="rate-btn-interval mono-num">${isolatedCram ? '不改排期' : escapeHtml(p2)}</span>
+                     <span class="rate-btn-top"><kbd>2</kbd> 很难</span>
+                     <span class="rate-btn-interval mono-num">${escapeHtml(p2)}</span>
                    </button>
                    <button type="button" class="rate-btn rate-3" data-rate="3">
-                     <span class="rate-btn-top"><kbd>3</kbd> 良好 Good</span>
-                     <span class="rate-btn-interval mono-num">${isolatedCram ? '不改排期' : escapeHtml(p3)}</span>
+                     <span class="rate-btn-top"><kbd>3</kbd> 记得</span>
+                     <span class="rate-btn-interval mono-num">${escapeHtml(p3)}</span>
                    </button>
                    <button type="button" class="rate-btn rate-4" data-rate="4">
-                     <span class="rate-btn-top"><kbd>4</kbd> 容易 Easy</span>
-                     <span class="rate-btn-interval mono-num">${isolatedCram ? '不改排期' : escapeHtml(p4)}</span>
+                     <span class="rate-btn-top"><kbd>4</kbd> 轻松</span>
+                     <span class="rate-btn-interval mono-num">${escapeHtml(p4)}</span>
                    </button>
                  </div>`
           }
@@ -1141,11 +1457,17 @@ genanki.Package(deck).write_to_file("AI-期末冲刺.apkg")`;
     }
 
     // Bind stage controls
+    stageHost.querySelector('#fc-undo-refresh')?.addEventListener('click', () => loadQueue());
     stageHost.querySelector('#btn-fc-reveal')?.addEventListener('click', revealAnswer);
     stageHost.querySelector('#btn-fc-undo')?.addEventListener('click', handleUndo);
     stageHost.querySelector('#btn-fc-mistake')?.addEventListener('click', () => sendCardToMistakes(card));
+    stageHost.querySelector('#btn-fc-bury-sib')?.addEventListener('click', () => burySiblings(card));
     stageHost.querySelector('#btn-fc-edit')?.addEventListener('click', () => openEditCardModal(card));
     stageHost.querySelector('#btn-fc-suspend')?.addEventListener('click', () => toggleSuspendCard(card));
+    stageHost.querySelector('#fc-first-step-input')?.addEventListener('input', (e) => {
+      state.firstStepPrompt = e.target.value;
+    });
+    stageHost.addEventListener('study:repair-tex', () => openEditCardModal(card), { once: true });
 
     stageHost.querySelector('#btn-fc-hint')?.addEventListener('click', () => {
       state.showHint = !state.showHint;
@@ -1277,9 +1599,20 @@ genanki.Package(deck).write_to_file("AI-期末冲刺.apkg")`;
       more.onclick = () => { state.browserLimit += 80; renderBrowserPanel(); };
       host.append(more);
     }
-    host.querySelector('#browser-search')?.addEventListener('input', (e) => {
+    let browserComposing = false;
+    const browserSearchEl = host.querySelector('#browser-search');
+    browserSearchEl?.addEventListener('compositionstart', () => { browserComposing = true; });
+    browserSearchEl?.addEventListener('compositionend', (e) => {
+      browserComposing = false;
       browserRequest++;
       state.browserQuery = e.target.value;
+      window.clearTimeout(searchTimer);
+      searchTimer = window.setTimeout(() => loadBrowserCards(), 180);
+    });
+    browserSearchEl?.addEventListener('input', (e) => {
+      state.browserQuery = e.target.value;
+      if (browserComposing || e.isComposing) return;
+      browserRequest++;
       window.clearTimeout(searchTimer);
       searchTimer = window.setTimeout(() => loadBrowserCards(), 240);
     });
@@ -1370,6 +1703,18 @@ genanki.Package(deck).write_to_file("AI-期末冲刺.apkg")`;
             </div>
 
             ${
+              state.mode === 'fsrs'
+                ? `<select id="fc-filter-sel" class="input input-sm" style="width:auto;min-width:118px;" aria-label="队列范围筛选">
+                    <option value="all" ${state.queueFilter === 'all' ? 'selected' : ''}>智能混合</option>
+                    <option value="due" ${state.queueFilter === 'due' ? 'selected' : ''}>仅今日到期</option>
+                    <option value="new" ${state.queueFilter === 'new' ? 'selected' : ''}>仅今日新卡</option>
+                    <option value="high_risk" ${state.queueFilter === 'high_risk' ? 'selected' : ''}>仅高危/顽固</option>
+                    <option value="ahead" ${state.queueFilter === 'ahead' ? 'selected' : ''}>提前预习</option>
+                   </select>`
+                : ''
+            }
+
+            ${
               state.mode === 'cram'
                 ? `<label class="toggle-inline" style="font-size:12px;">
                     <input type="checkbox" id="fc-cram-affect" ${state.affectFsrsInCram ? 'checked' : ''} />
@@ -1413,20 +1758,28 @@ genanki.Package(deck).write_to_file("AI-期末冲刺.apkg")`;
     container.querySelector('#fc-deck-sel')?.addEventListener('change', (e) => {
       state.singleCard = '';
       state.deckId = e.target.value;
+      state.cramSessionId = null;
       loadQueue();
       if (state.browserOpen) loadBrowserCards();
     });
     container.querySelector('#fc-course-sel')?.addEventListener('change', (e) => {
       state.singleCard = '';
       state.courseId = e.target.value;
+      state.cramSessionId = null;
       loadQueue();
       if (state.browserOpen) loadBrowserCards();
     });
     container.querySelector('#fc-tag-sel')?.addEventListener('change', (e) => {
       state.singleCard = '';
       state.tag = e.target.value;
+      state.cramSessionId = null;
       loadQueue();
       if (state.browserOpen) loadBrowserCards();
+    });
+    container.querySelector('#fc-filter-sel')?.addEventListener('change', (e) => {
+      state.singleCard = '';
+      state.queueFilter = e.target.value;
+      loadQueue();
     });
     container.querySelectorAll('[data-mode-btn]').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -1436,19 +1789,31 @@ genanki.Package(deck).write_to_file("AI-期末冲刺.apkg")`;
         loadQueue();
       });
     });
-    container.querySelector('#fc-cram-affect')?.addEventListener('change', (e) => {
+    container.querySelector('#fc-cram-affect')?.addEventListener('change', async (e) => {
       state.affectFsrsInCram = e.target.checked;
+      persistCramSettings();
+      if (state.cramSessionId) {
+        try {
+          const res = await ctx.api(`/api/study/cram/${encodeURIComponent(state.cramSessionId)}`, {
+            method: 'PATCH',
+            body: { reschedule: state.affectFsrsInCram },
+          });
+          if (res?.cramSession) state.cramSession = res.cramSession;
+        } catch (_) {}
+      }
       renderStageOnly();
     });
     container.querySelector('#fc-chip-leech')?.addEventListener('click', () => {
       state.singleCard = '';
       state.onlyLeeches = !state.onlyLeeches;
+      state.cramSessionId = null;
       render();
       loadQueue();
     });
     container.querySelector('#fc-chip-mistake')?.addEventListener('click', () => {
       state.singleCard = '';
       state.onlyMistakes = !state.onlyMistakes;
+      state.cramSessionId = null;
       render();
       loadQueue();
     });

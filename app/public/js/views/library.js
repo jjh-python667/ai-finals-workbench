@@ -16,12 +16,13 @@ const WEIGHT_META = {
 const COURSE_COLORS = ['#38bdf8', '#a78bfa', '#34d399', '#fbbf24', '#fb7185', '#f97316', '#2dd4bf'];
 
 function normalizeLibraryFiles(res) {
-  if (!res) return { courses: [], papers: [], visuals: [] };
+  if (!res) return { courses: [], papers: [], visuals: [], imported: [] };
   if (Array.isArray(res.files)) {
-    const out = { courses: [], papers: [], visuals: [] };
+    const out = { courses: [], papers: [], visuals: [], imported: [] };
     for (const f of res.files) {
       const cat = f.category || f.folder || (String(f.rel || f.path || '').split(/[\\/]/)[0]);
-      if (out[cat]) out[cat].push(f);
+      if (cat === 'materials') out.imported.push(f);
+      else if (out[cat]) out[cat].push(f);
       else out.courses.push(f);
     }
     return out;
@@ -30,6 +31,11 @@ function normalizeLibraryFiles(res) {
     courses: Array.isArray(res.courses) ? res.courses : [],
     papers: Array.isArray(res.papers) ? res.papers : [],
     visuals: Array.isArray(res.visuals) ? res.visuals : [],
+    imported: Array.isArray(res.imported)
+      ? res.imported
+      : Array.isArray(res.materials)
+        ? res.materials
+        : [],
   };
 }
 
@@ -60,12 +66,15 @@ export async function mountLibrary(container, ctx) {
   const state = {
     section: validSections.includes(params.section) ? params.section : 'courses',
     courses: ctx.getCoursesArray(),
-    library: { courses: [], papers: [], visuals: [] },
+    library: { courses: [], papers: [], visuals: [], imported: [] },
     fileSearch: '',
     extracting: false,
-    extractResult: null, // { sourceName, headings, formulas, candidates: [{ selected, front, back, cardType, tags, hint }] }
+    extractResult: null,
+    extractBatchId: '',
+    extractFilterTab: 'all', // all | review | duplicate
+    extractCommittedBatches: [],
     extractDeckName: '',
-    extractCourseId: '',
+    extractCourseId: ctx.getCoursesArray().some(c => c.id === params.course) ? params.course : '',
     memory: null,
     memorySearch: '',
     memoryTypeFilter: '',
@@ -85,7 +94,7 @@ export async function mountLibrary(container, ctx) {
       const res = await ctx.api('/api/library');
       state.library = normalizeLibraryFiles(res);
     } catch (_) {
-      state.library = { courses: [], papers: [], visuals: [] };
+      state.library = { courses: [], papers: [], visuals: [], imported: [] };
     }
   }
 
@@ -339,27 +348,49 @@ export async function mountLibrary(container, ctx) {
       const res = await ctx.api('/api/extract', { method: 'POST', body: payload });
       if (request !== extraction) return;
       const rawCandidates = res?.candidateCards || res?.candidates || res?.cards || res?.drafts || [];
-      const headings = res?.headings || res?.outline || res?.sections || [];
+      const headings = res?.headings || res?.outline || [];
+      const sections = Array.isArray(res?.sections) ? res.sections : [];
       const formulas = res?.formulas || [];
+      const scannedPdf = res?.scannedPdf || {
+        isScanned: Boolean(res?.noTextExtracted),
+        noTextExtracted: Boolean(res?.noTextExtracted),
+        pagesWithoutText: res?.meta?.pagesWithoutText || [],
+        ocrGuidance: res?.ocrGuidance || '',
+      };
+      state.extractBatchId = `batch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      state.extractFilterTab = 'all';
       state.extractResult = {
         sourceName: res?.fileName || sourceName || '讲义文件',
         summary: res?.summary || res?.preview || '',
         pageCount: res?.pageCount ?? res?.pages?.length ?? null,
         headings,
+        sections: sections.map((s) => ({ ...s, selected: true })),
         formulas,
-        candidates: rawCandidates.map((c) => ({
-          selected: true,
-          front: c.front || c.question || '',
-          back: c.back || c.answer || '',
-          cardType: c.cardType || 'basic',
-          hint: c.hint || '',
-          steps: Array.isArray(c.steps) ? c.steps : [],
-          tags: Array.isArray(c.tags) ? c.tags : ['讲义提炼'],
-          sourceRef: c.sourceRef || sourceName || '',
-        })),
+        scannedPdf,
+        candidates: rawCandidates.map((c) => {
+          const dupId = c.duplicateOfCardId || c.duplicateOf || null;
+          const needsReview = Boolean(c.needsReview);
+          return {
+            selected: !dupId && !needsReview,
+            front: c.front || c.question || '',
+            back: c.back || c.answer || '',
+            cardType: c.cardType || 'basic',
+            hint: c.hint || '',
+            steps: Array.isArray(c.steps) ? c.steps : [],
+            tags: Array.isArray(c.tags) ? c.tags : ['讲义提炼'],
+            sourceRef: c.sourceRef || (c.provenanceVerified ? sourceName : ''),
+            originType: c.originType || 'summary',
+            provenanceVerified: c.provenanceVerified !== false,
+            needsReview,
+            qualityReasons: Array.isArray(c.qualityReasons) ? c.qualityReasons : (c.reviewReason ? [c.reviewReason] : []),
+            duplicateOfCardId: dupId,
+          };
+        }),
       };
-      if (res.meta?.pagesWithoutText?.length) {
-        ctx.toast(`有 ${res.meta.pagesWithoutText.length} 页无法提取文字，请检查扫描页或原文。`, 'warning');
+      if (scannedPdf.noTextExtracted) {
+        ctx.toast('未提取到文字（疑似纯扫描 PDF），请查看本地 OCR 说明', 'warning', { durationMs: 5000 });
+      } else if (scannedPdf.pagesWithoutText?.length) {
+        ctx.toast(`有 ${scannedPdf.pagesWithoutText.length} 页无法提取文字，请检查扫描页或原文。`, 'warning');
       }
       const baseSlug = String(sourceName || '讲义提炼闪卡')
         .replace(/^.*[\\/]/, '')
@@ -389,14 +420,17 @@ export async function mountLibrary(container, ctx) {
     }
     const deckId = state.extractDeckName.trim() || '讲义提炼闪卡';
     const courseId = state.extractCourseId || undefined;
+    const batchId = state.extractBatchId || `batch_${Date.now().toString(36)}`;
 
     try {
-      const out = await ctx.api('/api/cards', {
+      const out = await ctx.api('/api/import/batch', {
         method: 'POST',
         body: {
+          batchId,
           deckId,
           deckName: deckId,
           courseId,
+          fileName: res.sourceName,
           cards: picked.map((c) => ({
             cardType: c.cardType || 'basic',
             front: c.front.trim(),
@@ -404,19 +438,138 @@ export async function mountLibrary(container, ctx) {
             hint: c.hint || '',
             steps: c.steps || [],
             tags: c.tags || ['讲义提炼'],
-            sourceRef: c.sourceRef || res.sourceName,
+            sourceRef: c.sourceRef || '',
+            originType: c.originType || 'summary',
           })),
         },
       });
-      const addedCount = out?.created?.length ?? out?.cards?.length ?? out?.count ?? picked.length;
-      ctx.toast(`✅ 已批量写入 ${addedCount} 张闪卡到牌组「${deckId}」`, 'success', {
-        actionLabel: '立即去刷卡',
-        onAction: () => ctx.navigate('flashcards', { deck: out.deckId || deckId }),
-      });
+      const addedCount = out?.addedCount ?? out?.created?.length ?? out?.cards?.length ?? out?.count ?? picked.length;
+      if (!out?.idempotentReplay) {
+        state.extractCommittedBatches = [
+          { batchId: out?.batchId || batchId, deckId: out?.deckId || deckId, count: addedCount, sourceName: res.sourceName },
+          ...state.extractCommittedBatches.filter((b) => b.batchId !== (out?.batchId || batchId)),
+        ];
+      }
+      ctx.toast(
+        out?.idempotentReplay
+          ? `ℹ️ 批次 ${batchId} 已确认过（幂等防重，未重复新增卡片）`
+          : `✅ 批次已写入 ${addedCount} 张闪卡到牌组「${deckId}」`,
+        'success',
+        {
+          actionLabel: '立即去刷卡',
+          onAction: () => ctx.navigate('flashcards', { deck: out.deckId || deckId }),
+        }
+      );
       await ctx.refreshBootstrap({ silent: true }).catch(() => {});
+      render();
     } catch (err) {
       ctx.toast(`批量加入牌组失败：${err.message}`, 'error');
     }
+  }
+
+  async function undoImportBatch(batchId) {
+    if (!batchId) return;
+    try {
+      const res = await ctx.api(`/api/import/batch/${encodeURIComponent(batchId)}`, { method: 'DELETE' });
+      const removed = Number(res?.removedCount ?? res?.deletedIds?.length ?? 0);
+      const kept = Number(res?.keptReviewedCount ?? res?.preservedReviewedIds?.length ?? 0);
+      state.extractCommittedBatches = state.extractCommittedBatches.filter((b) => b.batchId !== batchId);
+      ctx.toast(
+        kept > 0
+          ? `已撤回该批次 ${removed} 张未复习卡片，保留 ${kept} 张已有复习进度的卡片`
+          : `已安全撤回导入批次（删除 ${removed} 张新增卡片）`,
+        'info',
+        { durationMs: 4500 }
+      );
+      await ctx.refreshBootstrap({ silent: true }).catch(() => {});
+      render();
+    } catch (err) {
+      ctx.toast(`撤回导入批次失败：${err.message}`, 'error');
+    }
+  }
+
+  function openVoluntaryCopyModal() {
+    ctx.openModal({
+      title: '📥 自愿导入本地讲义副本（独立隔离复制）',
+      bodyHtml: `
+        <div class="status-banner status-banner-info" style="margin-bottom:8px;">
+          <div>
+            <strong>🛡️ 零自动扫描 · 仅复制你主动选定的单份文件</strong>
+            <div style="color:var(--text-secondary);margin-top:2px;">仅当你确认后才会复制独立副本至 <code>materials/imported/</code>。之后移走或删除原件不影响阅读与抽卡；绝不扫描 Telegram 目录或互通账号。</div>
+          </div>
+        </div>
+        <label class="field-label">
+          <span>选择本地讲义文件（.pdf / .pptx / .docx / .md / .txt / .tex / .ipynb）</span>
+          <input type="file" id="vol-copy-file" class="input input-sm" accept=".pdf,.pptx,.docx,.md,.txt,.tex,.ipynb,.csv,.json" />
+        </label>
+        <div id="vol-copy-preview" class="grade-box hidden" style="display:flex;flex-direction:column;gap:6px;"></div>
+      `,
+      footerHtml: `
+        <button type="button" class="btn btn-ghost" id="btn-vol-copy-cancel" data-modal-close>取消（不写入任何文件）</button>
+        <button type="button" class="btn btn-primary" id="btn-vol-copy-confirm" disabled>确认复制独立副本</button>
+      `,
+      onMount(modalEl, close) {
+        let staged = null;
+        const fileInp = modalEl.querySelector('#vol-copy-file');
+        const previewBox = modalEl.querySelector('#vol-copy-preview');
+        const confirmBtn = modalEl.querySelector('#btn-vol-copy-confirm');
+
+        fileInp?.addEventListener('change', async (e) => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          confirmBtn.disabled = true;
+          previewBox.classList.remove('hidden');
+          previewBox.innerHTML = `<span class="section-sub">正在校验文件并生成导入预览（只读，尚未写入）…</span>`;
+          try {
+            const contentBase64 = await readFileAsBase64(file);
+            const prev = await ctx.api('/api/materials/import-copy', {
+              method: 'POST',
+              body: { fileName: file.name, contentBase64, confirmed: false },
+            });
+            staged = { fileName: file.name, contentBase64, preview: prev };
+            previewBox.innerHTML = `
+              <div class="grade-box-label">导入前只读预览（尚未落盘）</div>
+              <div><strong>文件名：</strong>${escapeHtml(prev.fileName || file.name)} · <span class="mono-num">${formatBytes(prev.sizeBytes ?? file.size)}</span></div>
+              <div><strong>副本目标：</strong><code>${escapeHtml(prev.targetRelPath || 'materials/imported/' + file.name)}</code></div>
+              ${prev.notice ? `<div class="section-sub">${escapeHtml(prev.notice)}</div>` : ''}
+            `;
+            confirmBtn.disabled = false;
+          } catch (err) {
+            staged = null;
+            previewBox.innerHTML = `<span style="color:var(--danger);">预览失败：${escapeHtml(err.message)}</span>`;
+          }
+        });
+
+        confirmBtn?.addEventListener('click', async () => {
+          if (!staged) return;
+          confirmBtn.disabled = true;
+          try {
+            const res = await ctx.api('/api/materials/import-copy', {
+              method: 'POST',
+              body: {
+                fileName: staged.fileName,
+                contentBase64: staged.contentBase64,
+                confirmed: true,
+              },
+            });
+            close();
+            await refreshLibraryFiles();
+            ctx.toast(`✅ 已复制独立副本「${res.fileName || staged.fileName}」至学习工作台`, 'success', {
+              durationMs: 4800,
+              actionLabel: '立即提炼闪卡',
+              onAction: () => {
+                state.section = 'extract';
+                runExtraction({ relPath: res.relPath }, res.fileName || staged.fileName);
+              },
+            });
+            render();
+          } catch (err) {
+            ctx.toast(`复制失败：${err.message}`, 'error');
+            confirmBtn.disabled = false;
+          }
+        });
+      },
+    });
   }
 
   function renderExtractSection() {
@@ -424,6 +577,7 @@ export async function mountLibrary(container, ctx) {
       ...state.library.courses.map((f) => ({ ...f, group: 'courses' })),
       ...state.library.papers.map((f) => ({ ...f, group: 'papers' })),
       ...state.library.visuals.map((f) => ({ ...f, group: 'visuals' })),
+      ...(state.library.imported || []).map((f) => ({ ...f, group: 'imported' })),
     ];
     const decks = ctx.getDecksArray();
     const ex = state.extractResult;
@@ -481,28 +635,50 @@ export async function mountLibrary(container, ctx) {
           ? `<section class="panel" style="display:flex;flex-direction:column;gap:16px;">
               <div class="section-head">
                 <div>
-                  <h3 class="section-title">📑 解析结果：${escapeHtml(ex.sourceName)}</h3>
+                  <h3 class="section-title">📑 6 步审核导入：${escapeHtml(ex.sourceName)}</h3>
                   <p class="section-sub">
-                    提取大纲 ${ex.headings.length} 节 · 识别公式 ${ex.formulas.length} 条 · 生成候选闪卡 ${ex.candidates.length} 张
+                    ① 选文件 → ② 核对章节与真实出处（${ex.sections?.length || ex.headings.length} 节） → ③ 勾选重点 → ④ 审核正反面与原文/提炼/推断标识 → ⑤ 去重与待复核 → ⑥ 单批幂等确认
                     ${ex.pageCount ? ` · 共 ${ex.pageCount} 页` : ''}
                   </p>
                 </div>
+                <button type="button" class="btn btn-ghost btn-xs" id="ex-cancel-draft">取消本次导入（不写库）</button>
               </div>
 
               ${
-                ex.headings.length > 0 || ex.formulas.length > 0
+                ex.scannedPdf?.noTextExtracted
+                  ? `<div class="status-banner status-banner-warn" id="ex-scanned-warning">
+                      <div>
+                        <strong>⚠️ 未提取到文字（疑似纯扫描 PDF）</strong>
+                        <div style="color:var(--text-secondary);margin-top:2px;">${escapeHtml(ex.scannedPdf.ocrGuidance || '当前文档未包含可提取文本层，不会伪造页码或内容。如需解析扫描件，请在本机运行离线 OCR（如 pytesseract / PaddleOCR）转为文本或可检索 PDF 后再导入。')}</div>
+                      </div>
+                    </div>`
+                  : ''
+              }
+
+              ${
+                (ex.sections?.length > 0 || ex.headings.length > 0 || ex.formulas.length > 0)
                   ? `<div class="grid-2">
                       <div class="grade-box">
-                        <div class="grade-box-label">🗂️ 讲义大纲结构</div>
+                        <div class="grade-box-label">🗂️ 章节与真实来源定位（绝不伪造页码）</div>
                         ${
-                          ex.headings.length === 0
-                            ? `<span style="color:var(--text-muted);font-size:12.5px;">未检测到明显标题层级</span>`
-                            : `<ul style="margin:0;padding-left:18px;font-size:13px;max-height:170px;overflow-y:auto;">
-                                ${ex.headings
+                          ex.sections?.length > 0
+                            ? `<ul style="margin:0;padding-left:18px;font-size:13px;max-height:170px;overflow-y:auto;">
+                                ${ex.sections
                                   .slice(0, 30)
-                                  .map((h) => `<li>${escapeHtml(typeof h === 'string' ? h : h.title || h.text || JSON.stringify(h))}</li>`)
+                                  .map((s) => {
+                                    const loc = s.page ? `p.${s.page}` : s.slide ? `Slide ${s.slide}` : s.cell != null ? `Cell ${s.cell}` : s.sourceRef || '无页码';
+                                    return `<li><strong>${escapeHtml(s.title || '未命名章节')}</strong> <span class="badge badge-subtle">${escapeHtml(loc)}</span></li>`;
+                                  })
                                   .join('')}
                                </ul>`
+                            : ex.headings.length === 0
+                              ? `<span style="color:var(--text-muted);font-size:12.5px;">未检测到明显标题层级</span>`
+                              : `<ul style="margin:0;padding-left:18px;font-size:13px;max-height:170px;overflow-y:auto;">
+                                  ${ex.headings
+                                    .slice(0, 30)
+                                    .map((h) => `<li>${escapeHtml(typeof h === 'string' ? h : h.title || h.text || JSON.stringify(h))}</li>`)
+                                    .join('')}
+                                 </ul>`
                         }
                       </div>
                       <div class="grade-box">
@@ -531,7 +707,7 @@ export async function mountLibrary(container, ctx) {
                 <div class="toolbar-group">
                   <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;">
                     <span>目标牌组：</span>
-                    <input type="text" id="ex-target-deck" class="input input-sm" style="width:210px;" list="ex-deck-datalist" value="${escapeHtml(state.extractDeckName)}" />
+                    <input type="text" id="ex-target-deck" class="input input-sm" style="width:190px;" list="ex-deck-datalist" value="${escapeHtml(state.extractDeckName)}" />
                     <datalist id="ex-deck-datalist">
                       ${decks.map((d) => `<option value="${escapeHtml(d.id)}"></option>`).join('')}
                     </datalist>
@@ -545,28 +721,60 @@ export async function mountLibrary(container, ctx) {
                       )
                       .join('')}
                   </select>
+                  <div class="segmented" role="tablist" aria-label="审核筛选">
+                    <button type="button" class="${state.extractFilterTab === 'all' ? 'active' : ''}" data-ex-filter="all">全部 (${ex.candidates.length})</button>
+                    <button type="button" class="${state.extractFilterTab === 'review' ? 'active' : ''}" data-ex-filter="review">待复核 (${ex.candidates.filter((c) => c.needsReview).length})</button>
+                    <button type="button" class="${state.extractFilterTab === 'duplicate' ? 'active' : ''}" data-ex-filter="duplicate">疑似重复 (${ex.candidates.filter((c) => c.duplicateOfCardId).length})</button>
+                  </div>
                 </div>
                 <div class="toolbar-group">
                   <button type="button" class="btn btn-ghost btn-xs" id="ex-select-all">全选 / 取消全选</button>
                   <button type="button" class="btn btn-primary btn-sm" id="ex-commit-cards">
-                    ⚡ 批量加入牌组 (已选 ${ex.candidates.filter((c) => c.selected).length} 张)
+                    ⚡ 单批确认写入 (已选 ${ex.candidates.filter((c) => c.selected).length} 张)
                   </button>
                 </div>
               </div>
+
+              ${
+                state.extractCommittedBatches.length > 0
+                  ? `<div class="status-banner status-banner-info">
+                      <div>最近已确认批次：${state.extractCommittedBatches.slice(0, 3).map((b) => `<code class="mono-num">${escapeHtml(b.batchId)}</code> (${b.count} 张)`).join(' · ')}</div>
+                      <button type="button" class="btn btn-ghost btn-xs" id="ex-undo-last-batch">撤回最近批次（保留已复习进度）</button>
+                    </div>`
+                  : ''
+              }
 
               ${
                 ex.candidates.length === 0
                   ? `<p class="section-sub">未能自动拆分出候选闪卡，你可以在上方预览讲义内容后前往「闪卡刷题 → 速写制卡」手动编写。</p>`
                   : `<div style="display:flex;flex-direction:column;gap:10px;">
                       ${ex.candidates
-                        .map(
-                          (c, idx) => `
-                          <div class="grade-box" style="display:flex;flex-direction:column;gap:8px;opacity:${c.selected ? '1' : '0.55'};">
-                            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                              <label class="toggle-inline">
-                                <input type="checkbox" data-cand-sel="${idx}" ${c.selected ? 'checked' : ''} />
-                                <strong>候选卡 #${idx + 1}</strong>
-                              </label>
+                        .map((c, idx) => ({ c, idx }))
+                        .filter(({ c }) => {
+                          if (state.extractFilterTab === 'review') return c.needsReview;
+                          if (state.extractFilterTab === 'duplicate') return Boolean(c.duplicateOfCardId);
+                          return true;
+                        })
+                        .map(({ c, idx }) => {
+                          const originMap = {
+                            excerpt: { label: '原文摘录', tone: 'success' },
+                            summary: { label: '结构提炼', tone: 'accent' },
+                            inferred: { label: '自动推断', tone: 'warning' },
+                          };
+                          const org = originMap[c.originType] || originMap.summary;
+                          return `
+                          <div class="grade-box" style="display:flex;flex-direction:column;gap:8px;opacity:${c.selected ? '1' : '0.6'};">
+                            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                                <label class="toggle-inline">
+                                  <input type="checkbox" data-cand-sel="${idx}" ${c.selected ? 'checked' : ''} />
+                                  <strong>候选卡 #${idx + 1}</strong>
+                                </label>
+                                <span class="badge badge-${org.tone}">${org.label}</span>
+                                ${c.sourceRef ? `<span class="badge badge-subtle">📚 ${escapeHtml(c.sourceRef)}</span>` : `<span class="badge badge-subtle">无明确页码</span>`}
+                                ${c.needsReview ? `<span class="badge badge-warning">待复核${c.qualityReasons.length ? `：${escapeHtml(c.qualityReasons.join('、'))}` : ''}</span>` : ''}
+                                ${c.duplicateOfCardId ? `<span class="badge badge-danger">疑似重复 (${escapeHtml(c.duplicateOfCardId)})</span>` : ''}
+                              </div>
                               <div style="display:flex;align-items:center;gap:6px;">
                                 <select class="input input-sm" style="width:auto;" data-cand-type="${idx}">
                                   <option value="basic" ${c.cardType === 'basic' ? 'selected' : ''}>基础问答</option>
@@ -581,8 +789,8 @@ export async function mountLibrary(container, ctx) {
                               <textarea class="input input-sm" style="min-height:66px;" data-cand-back="${idx}" placeholder="背面答案">${escapeHtml(c.back)}</textarea>
                             </div>
                           </div>
-                        `
-                        )
+                        `;
+                        })
                         .join('')}
                     </div>`
               }
@@ -675,16 +883,18 @@ export async function mountLibrary(container, ctx) {
       { id: 'courses', title: '📘 课程讲义与笔记 (courses/)', items: state.library.courses },
       { id: 'papers', title: '📑 论文与三遍精读 (papers/)', items: state.library.papers },
       { id: 'visuals', title: '📊 数学可视化图解 (visuals/)', items: state.library.visuals },
+      { id: 'imported', title: '📥 自愿导入的独立讲义副本 (materials/imported/)', items: state.library.imported || [] },
     ];
 
     return `
       <div class="section-head">
         <div>
           <h2 class="section-title">🗂️ 本地学习资料库浏览器</h2>
-          <p class="section-sub">安全预览 Study 目录中的 Markdown 笔记、高清图解、交互 HTML 与 PDF 论文</p>
+          <p class="section-sub">安全预览 Study 目录中的 Markdown 笔记、高清图解、交互 HTML、PDF 论文与自愿导入的独立副本</p>
         </div>
-        <div style="display:flex;gap:8px;align-items:center;">
-          <input type="search" id="lib-file-search" class="input input-sm" style="width:220px;" placeholder="筛选文件名…" value="${escapeHtml(state.fileSearch)}" />
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+          <button type="button" class="btn btn-primary btn-sm" id="lib-voluntary-import">📥 自愿导入本地讲义副本</button>
+          <input type="search" id="lib-file-search" class="input input-sm" style="width:200px;" placeholder="筛选文件名…" value="${escapeHtml(state.fileSearch)}" />
           <button type="button" class="btn btn-ghost btn-sm" id="lib-refresh-files">🔄 刷新</button>
         </div>
       </div>
@@ -897,7 +1107,7 @@ export async function mountLibrary(container, ctx) {
     const tabs = [
       { id: 'courses', label: `📚 课程与大纲 (${state.courses.length})` },
       { id: 'extract', label: '✨ 讲义提炼闪卡' },
-      { id: 'files', label: `🗂️ 资料库 (${state.library.courses.length + state.library.papers.length + state.library.visuals.length})` },
+      { id: 'files', label: `🗂️ 资料库 (${state.library.courses.length + state.library.papers.length + state.library.visuals.length + (state.library.imported?.length || 0)})` },
       { id: 'memory', label: '🕸️ 跨会话知识图谱' },
     ];
 
@@ -1073,6 +1283,22 @@ export async function mountLibrary(container, ctx) {
       });
 
       if (state.extractResult) {
+        container.querySelector('#ex-cancel-draft')?.addEventListener('click', () => {
+          state.extractResult = null;
+          state.extractBatchId = '';
+          ctx.toast('已取消导入，未写入任何卡片', 'info');
+          render();
+        });
+        container.querySelector('#ex-undo-last-batch')?.addEventListener('click', () => {
+          const last = state.extractCommittedBatches[0];
+          if (last) undoImportBatch(last.batchId);
+        });
+        container.querySelectorAll('[data-ex-filter]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            state.extractFilterTab = btn.dataset.exFilter;
+            render();
+          });
+        });
         container.querySelector('#ex-target-deck')?.addEventListener('input', (e) => {
           state.extractDeckName = e.target.value;
         });
@@ -1117,9 +1343,21 @@ export async function mountLibrary(container, ctx) {
         });
       }
     } else if (state.section === 'files') {
-      container.querySelector('#lib-file-search')?.addEventListener('input', (e) => {
+      container.querySelector('#lib-voluntary-import')?.addEventListener('click', openVoluntaryCopyModal);
+      let fileSearchComposing = false;
+      const fileSearchEl = container.querySelector('#lib-file-search');
+      fileSearchEl?.addEventListener('compositionstart', () => { fileSearchComposing = true; });
+      fileSearchEl?.addEventListener('compositionend', (e) => {
+        fileSearchComposing = false;
         const restoreSearch = rememberSearch(container, 'lib-file-search');
         state.fileSearch = e.target.value;
+        render();
+        restoreSearch();
+      });
+      fileSearchEl?.addEventListener('input', (e) => {
+        state.fileSearch = e.target.value;
+        if (fileSearchComposing || e.isComposing) return;
+        const restoreSearch = rememberSearch(container, 'lib-file-search');
         render();
         restoreSearch();
       });

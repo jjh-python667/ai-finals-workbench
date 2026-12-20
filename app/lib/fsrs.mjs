@@ -492,12 +492,19 @@ export function previewRatings(card, now = new Date(), settings = {}, examDate =
   const result = {};
   for (const r of [1, 2, 3, 4]) {
     const o = outcomes[r];
+    const dueDateObj = new Date(o.due);
+    const nextDate = Number.isFinite(dueDateObj.getTime())
+      ? `${dueDateObj.getFullYear()}-${String(dueDateObj.getMonth() + 1).padStart(2, "0")}-${String(dueDateObj.getDate()).padStart(2, "0")}`
+      : null;
     result[r] = {
       rating: r,
       intervalDays: o.intervalDays,
       intervalMinutes: o.intervalMinutes,
       label: o.label,
       due: o.due,
+      nextDue: o.due,
+      nextDueIso: o.due,
+      nextDate,
       nextState: o.nextState,
       stability: o.stability,
       difficulty: o.difficulty,
